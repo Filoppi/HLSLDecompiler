@@ -648,6 +648,9 @@ public:
 	// lanes before the first instruction and unpack them on every return.
 	void WriteDX11Signature(Shader *shader)
 	{
+		// TODO: Check the remaining signature differences after recompilation. FXC compacts gaps in vertex inputs
+		// and can move SV_IsFrontFace out of a packed register. Distinguish linkage changes from SV_Target metadata
+		// differences. Add regression cases for sparse inputs and packed system values before changing the layout.
 		if (shader->eShaderType == GEOMETRY_SHADER) return WriteGeometrySignature(shader);
 		string attributes, args, generatedInputs, locals;
 		const ShaderInfo &info = *shader->sInfo;
@@ -1631,6 +1634,9 @@ public:
 			if (offset)
 				index = "(" + index + " + " + to_string(offset) + ")";
 
+			// TODO: Emit dynamically indexed matrix arrays as float4 registers in storage order so FXC can avoid udiv
+			// for the element and remainder (e.g. BoneMatrices[i / 3][i % 3]). Keep the name and comment the original
+			// matrix type and dimensions. Leave statically indexed arrays as matrices.
 			// Keep the offset signed until the base is added. Once inside the array,
 			// strides divide nonnegative indices, avoiding signed division emulation.
 			if (!e.strides.empty() && e.strides.front() > 1)
