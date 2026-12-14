@@ -4299,6 +4299,33 @@ public:
 	}
 	//dx9
 
+	// FXC can abort when flattening both arms into the same output while a
+	// temporary from that branch stays live. Preserve this simple math branch.
+	static bool BranchWritesOutput(const vector<Instruction> &code, size_t start)
+	{
+		const Operand *first = nullptr;
+		for (size_t i = start + 1; i < code.size(); ++i)
+		{
+			switch (code[i].eOpcode)
+			{
+				case OPCODE_ADD: case OPCODE_MUL: case OPCODE_MAD: case OPCODE_MOV:
+					break;
+				case OPCODE_ELSE: case OPCODE_ENDIF:
+				{
+					const auto &prev = code[i - 1];
+					const auto &dst = prev.asOperands[0];
+					if (prev.eOpcode != OPCODE_MOV || dst.eType != OPERAND_TYPE_OUTPUT) return false;
+					if (code[i].eOpcode == OPCODE_ENDIF)
+						return first && dst.ui32RegisterNumber == first->ui32RegisterNumber && dst.ui32CompMask == first->ui32CompMask;
+					first = &dst;
+					break;
+				}
+				default: return false;
+			}
+		}
+		return false;
+	}
+
 	// Gradients inside a UAV-dependent branch require flattening, but FXC cannot
 	// flatten writes. Split a straight-line branch only when the stores come last.
 	static size_t GradientBranchSplit(const vector<Instruction> &code, size_t start)
@@ -6252,6 +6279,8 @@ public:
 							appendOutput(("  bool " + name + " = " + test + ";\n").c_str());
 							appendOutput(("  [flatten] if (" + name + ") {\n").c_str());
 						}
+						else if (shader->eShaderType == PIXEL_SHADER && BranchWritesOutput(*instructions, iNr))
+							appendOutput(("  [branch] if (" + test + ") {\n").c_str());
 						else
 							appendOutput(("  if (" + test + ") {\n").c_str());
 						break;
@@ -6865,16 +6894,6 @@ public:
 	{
 		string declaration;
 
-		// Historically the macro supplied the sign. Emit DXBC's full bit mask explicitly now.
-		// Also inject the helper macro of 'cmp' to fix any boolean comparisons.
-		// This is a bit of a hack, but simply adds a "-" in front of the comparison,
-		// which negates the bool comparison from 1:0 to -1:0. 
-		//    r0.y = cmp(0 < r0.x);   becomes
-		//    r0.y = -(0 < r0.x);
-		// This allows us to avoid having helper routines, and needing different
-		// variants for different swizzle sizes, like .xy or .xyz.
-
-		// The definitions are added after emitting the body, only if the shader uses them.
 		if (G->IniParamsReg >= 0) {
 			declaration +=
 				"Texture1D<float4> IniParams : register(t" + std::to_string(G->IniParamsReg) + ");\n";
@@ -6968,6 +6987,16 @@ const string DecompileBinaryHLSL(ParseParameters &params, bool &patched, std::st
 		string output(d.mOutput.begin(), d.mOutput.end());
 		output.erase(0, output.find_first_not_of("\r\n"));
 		if (d.model51) d.RestoreBindings(output);
+		// Historically the macro supplied the sign. Emit DXBC's full bit mask explicitly now.
+		// Also inject the helper macro of 'cmp' to fix any boolean comparisons.
+		// This is a bit of a hack, but simply adds a "-" in front of the comparison,
+		// which negates the bool comparison from 1:0 to -1:0.
+		//    r0.y = cmp(0 < r0.x);   becomes
+		//    r0.y = -(0 < r0.x);
+		// This allows us to avoid having helper routines, and needing different
+		// variants for different swizzle sizes, like .xy or .xyz.
+
+		// The definitions are added after emitting the body, only if the shader uses them.
 		string helpers;
 		if (output.find("cmp(") != string::npos) helpers += "#define cmp\n";
 		// FXC can flush asfloat(smallInteger) to zero, even if the next operation is asuint.
