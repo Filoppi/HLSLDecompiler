@@ -1,3 +1,4 @@
+#include <memory>
 #include "tokens.h"
 #include "structs.h"
 #include "decode.h"
@@ -312,24 +313,17 @@ uint32_t DecodeOperand (const uint32_t *pui32Tokens, Operand* psOperand)
             }
             case OPERAND_INDEX_RELATIVE:
             {
-                psOperand->psSubOperand[i] = new Operand();
-                    DecodeOperand(pui32Tokens+ui32NumTokens, psOperand->psSubOperand[i]);
-
-                    ui32NumTokens++;
-                break;
+                Operand relative{};
+                ui32NumTokens += DecodeOperand(pui32Tokens + ui32NumTokens, &relative);
+                continue;
             }
 			case OPERAND_INDEX_IMMEDIATE32_PLUS_RELATIVE:
 			{
-                psOperand->ui32RegisterNumber = *(pui32Tokens+ui32NumTokens);
+                psOperand->ui32RegisterNumber = pui32Tokens[ui32NumTokens++];
                 psOperand->aui32ArraySizes[i] = psOperand->ui32RegisterNumber;
-
-                ui32NumTokens++;
-
-                psOperand->psSubOperand[i] = new Operand();
-                    DecodeOperand(pui32Tokens+ui32NumTokens, psOperand->psSubOperand[i]);
-
-				ui32NumTokens++;
-				break;
+                Operand relative{};
+                ui32NumTokens += DecodeOperand(pui32Tokens + ui32NumTokens, &relative);
+                continue;
 			}
             default:
             {
@@ -482,6 +476,8 @@ const uint32_t* DecodeDeclaration(Shader* psShader, const uint32_t* pui32Token, 
         }
 		case OPCODE_DCL_INPUT_PS_SIV:
 		{
+            psDecl->ui32NumOperands = 1;
+            DecodeOperand(pui32Token+ui32OperandOffset, &psDecl->asOperands[0]);
             psDecl->value.eInterpolation = DecodeInterpolationMode(*pui32Token);
             break;
 		}
@@ -618,10 +614,11 @@ const uint32_t* DecodeDeclaration(Shader* psShader, const uint32_t* pui32Token, 
 				ICBVec4 const *pVec4Array = (ICBVec4 const *) (pui32Token + 2);
 
 				//The buffer will contain at least one value, but not more than 4096 scalars/1024 vec4's.
-				ASSERT(ui32NumVec4 < MAX_IMMEDIATE_CONST_BUFFER_VEC4_SIZE);
-		
+				if (eClass != CUSTOMDATA_DCL_IMMEDIATE_CONSTANT_BUFFER)
+					break;
 				/* must be a multiple of 4 */
-				ASSERT(((ui32TokenLength - 2) % 4) == 0);
+				if (ui32NumVec4 > MAX_IMMEDIATE_CONST_BUFFER_VEC4_SIZE || (ui32TokenLength - 2) % 4)
+					throw decompileError;
 
 				for (uIdx = 0; uIdx < ui32NumVec4; uIdx++)
 				{
@@ -926,6 +923,8 @@ const uint32_t* DeocdeInstruction(const uint32_t* pui32Token, Instruction* psIns
 		case OPCODE_DERIV_RTX_FINE:
 		case OPCODE_DERIV_RTY_COARSE:
 		case OPCODE_DERIV_RTY_FINE:
+        case OPCODE_SAMPLE_INFO:
+        case OPCODE_BUFINFO:
         case OPCODE_NOT:
         {
             psInst->ui32NumOperands = 2;
@@ -962,7 +961,6 @@ const uint32_t* DeocdeInstruction(const uint32_t* pui32Token, Instruction* psIns
 		case OPCODE_ISHL:
 		case OPCODE_ISHR:
 		case OPCODE_LD:
-		case OPCODE_IMUL:
 		case OPCODE_ILT:
         case OPCODE_INE:
         case OPCODE_UGE:
@@ -996,6 +994,11 @@ const uint32_t* DeocdeInstruction(const uint32_t* pui32Token, Instruction* psIns
 		case OPCODE_MAD:
         case OPCODE_MOVC:
 		case OPCODE_IMAD:
+		case OPCODE_IMUL:
+		case OPCODE_UMUL:
+		case OPCODE_UMAD:
+		case OPCODE_UADDC:
+		case OPCODE_USUBB:
 		case OPCODE_UDIV:
         case OPCODE_LOD:
         case OPCODE_SAMPLE:
@@ -1075,7 +1078,7 @@ const uint32_t* DeocdeInstruction(const uint32_t* pui32Token, Instruction* psIns
 			{
 				MarkTextureAsShadow(psShader->sInfo,
 					psShader->asPhase[MAIN_PHASE].ppsDecl[0],
-					&psInst->asOperands[2]);
+					&psInst->asOperands[3]);
 			}
             break;
         }
@@ -1087,9 +1090,9 @@ const uint32_t* DeocdeInstruction(const uint32_t* pui32Token, Instruction* psIns
         case OPCODE_DISCARD:
         {
             psInst->eBooleanTestType = DecodeInstrTestBool(*pui32Token);
-            psInst->ui32NumOperands = 2;
-            ui32OperandOffset += DecodeOperand(pui32Token+ui32OperandOffset, &psInst->asOperands[0]);
-            ui32OperandOffset += DecodeOperand(pui32Token+ui32OperandOffset, &psInst->asOperands[1]);
+            psInst->ui32NumOperands = eOpcode == OPCODE_CALLC ? 2 : 1;
+            for (uint32_t i = 0; i < psInst->ui32NumOperands; ++i)
+                ui32OperandOffset += DecodeOperand(pui32Token + ui32OperandOffset, &psInst->asOperands[i]);
             break;
         }
 		case OPCODE_CUSTOMDATA:
@@ -1203,11 +1206,13 @@ const uint32_t* DecodeShaderPhase(const uint32_t* pui32Tokens,
 
     while(1) //Keep going until we reach the first non-declaration token, or the end of the shader.
     {
-		Declaration decl;
+		Declaration decl{};
         const uint32_t* pui32Result = DecodeDeclaration(psShader, pui32CurrentToken, &decl);
 
         if(pui32Result)
         {
+            if (pui32Result <= pui32CurrentToken || pui32Result > psShader->pui32FirstToken + ui32ShaderLength)
+                throw decompileError;
             pui32CurrentToken = pui32Result;
 			psDecl.push_back(decl);
 
@@ -1228,16 +1233,11 @@ const uint32_t* DecodeShaderPhase(const uint32_t* pui32Tokens,
 
     while (pui32CurrentToken < (psShader->pui32FirstToken + ui32ShaderLength))
     {
-		Instruction inst;
+		Instruction inst{};
         const uint32_t* nextInstr = DeocdeInstruction(pui32CurrentToken, &inst, psShader);
 
-#if defined(_DEBUG)
-        if(nextInstr == pui32CurrentToken)
-        {
-            ASSERT(0);
-            break;
-        }
-#endif
+        if (nextInstr <= pui32CurrentToken || nextInstr > psShader->pui32FirstToken + ui32ShaderLength)
+            throw decompileError;
 
 		if(inst.eOpcode == OPCODE_HS_FORK_PHASE)
 		{
@@ -1311,11 +1311,13 @@ const uint32_t* DecodeHullShader(const uint32_t* pui32Tokens, Shader* psShader)
 	//Keep going until we have done all phases or the end of the shader.
     while(1)
     {
-		Declaration decl;
+		Declaration decl{};
         const uint32_t* pui32Result = DecodeDeclaration(psShader, pui32CurrentToken, &decl);
 
         if(pui32Result)
         {
+            if (pui32Result <= pui32CurrentToken || pui32Result > psShader->pui32FirstToken + ui32ShaderLength)
+                throw decompileError;
             pui32CurrentToken = pui32Result;
 
 			if(decl.eOpcode == OPCODE_HS_CONTROL_POINT_PHASE)
@@ -1377,7 +1379,7 @@ void Decode(const uint32_t* pui32Tokens, Shader* psShader)
 
 Shader* DecodeDXBC(uint32_t* data)
 {
-    Shader* psShader;
+    std::unique_ptr<Shader> psShader;
 	DXBCContainerHeader* header = (DXBCContainerHeader*)data;
 	uint32_t i;
 	uint32_t chunkCount;
@@ -1477,7 +1479,7 @@ Shader* DecodeDXBC(uint32_t* data)
         uint32_t ui32MajorVersion;
         uint32_t ui32MinorVersion;
 
-	psShader = new Shader();
+        psShader.reset(new Shader());
 
         ui32MajorVersion = DecodeProgramMajorVersion(*shaderChunk);
         ui32MinorVersion = DecodeProgramMinorVersion(*shaderChunk);
@@ -1487,9 +1489,9 @@ Shader* DecodeDXBC(uint32_t* data)
             &refChunks,
             psShader->sInfo);
 
-        Decode(shaderChunk, psShader);
+        Decode(shaderChunk, psShader.get());
 
-        return psShader;
+        return psShader.release();
     }
 
     return 0;

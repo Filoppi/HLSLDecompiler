@@ -280,7 +280,9 @@ static const uint32_t* ReadConstantBuffer(ShaderInfo* psShaderInfo,
         ui32DefaultValueOffset = *pui32VarToken++;
 
 
-		if (psShaderInfo->ui32MajorVersion  >= 5)
+		// The shader linker also emits RD11 reflection for SM4. Its variable records
+		// have the four additional texture and sampler fields regardless of profile.
+		if (psShaderInfo->ui32MajorVersion >= 5 || pui32FirstConstBufToken[7] == 0x31314452)
 		{
 			uint32_t StartTexture = *pui32VarToken++;
 			uint32_t TextureSize = *pui32VarToken++;

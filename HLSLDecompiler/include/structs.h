@@ -253,6 +253,7 @@ struct Shader
 	{
         if (sInfo)
         {
+            FreeShaderInfo(sInfo);
             delete sInfo;
             sInfo = nullptr;
         }
