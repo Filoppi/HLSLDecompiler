@@ -8,24 +8,30 @@ Translate hlsl shader binary to dxbc or hlsl source code. You can use it alone, 
 
 # Getting started
 ```shell
-# Compile 
+# Compile
 git clone https://github.com/YUZHIGUIYI/HLSLDecompiler.git
 cd HLSLDecompiler
-cmake -DCMAKE_BUILD_TYPE=Debug -B build
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config=Release
 # Usage
-cd bin
-./CMD_Decompiler.exe
+# Visual Studio puts Release builds in bin/Release. Ninja uses bin.
+cd bin/Release
+./CMD_Decompiler.exe -D -V path/to/shader.cso
 ```
 
+`-D` writes an `.hlsl` file alongside each input. Add `-V` to recompile the generated code before writing it. A successful compile does not guarantee identical rendering. `--wait-for-debugger` pauses for Enter before and after processing.
+
+# Regression tests
+Run `.\tests\roundtrip.ps1` in a Visual Studio Developer PowerShell with the Windows SDK installed. For a Ninja build, pass `-Decompiler .\bin\CMD_Decompiler.exe`. The tests compile vertex, pixel and compute shaders with and without reflection, then decompile and recompile each one in `build\roundtrip`.
+
 # Integrate into RenderDoc
-1. Put `hlsl_decompiler_wrapper.bat` and `CMD_Decompiler.exe` in the same directory
+1. Put `HLSLDecompilerWrapper.bat` and `CMD_Decompiler.exe` in the same directory
 2. RenderDoc -> Tools -> Settings -> Shader Viewer -> Add
     | Field | Value |
     |------|:--------------:|
     | Name | HLSLDecompiler |
     | Tool Type | Custom Tool |
-    | Executable | Set absolute path of `hlsl_decompiler_wrapper.bat` |
+    | Executable | Set absolute path of `HLSLDecompilerWrapper.bat` |
     | Command Line | {input_file} |
     | Input/Output | DXBC/HLSL |
 
