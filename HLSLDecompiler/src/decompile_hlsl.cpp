@@ -2707,7 +2707,18 @@ public:
 			{
 				i = line.find('}', i);
 				if (i == string::npos) return 0;
-				if (++i < line.size() && line[i] == ',') ++i;
+				++i;
+				// FXC puts the precision modifier inside absolute value bars, e.g. |r0.xy {min16f}|.
+				if (i < line.size() && line[i] == '|' && count > 1)
+				{
+					char *operand = fields[count - 1];
+					size_t length = strlen(operand);
+					if (length + 1 >= opcodeSize) return 0;
+					operand[length] = '|';
+					operand[length + 1] = 0;
+					++i;
+				}
+				if (i < line.size() && line[i] == ',') ++i;
 				continue;
 			}
 

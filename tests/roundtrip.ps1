@@ -29,6 +29,7 @@ $cases = @(
     @("ps_5_0", "bits"),
     @("ps_5_0", "packedPS"),
     @("ps_5_1", "table"),
+    @("cs_5_1", "minPrecisionAbs"),
     @("cs_5_0", "wordcopy")
 )
 foreach ($case in $cases) {
@@ -39,7 +40,7 @@ foreach ($case in $cases) {
         $flags = @()
         if ($mode -eq "stripped") { $flags += "/Qstrip_reflect" }
         if ($entry -eq "cs") { $flags += "/DCOMPUTE=1" }
-        if ($entry -eq "table") { $flags += "/DMODEL51=1" }
+        if ($profile.EndsWith("_5_1")) { $flags += "/DMODEL51=1" }
         & $Fxc /nologo /T $profile /E $entry @flags /Fc "$file.asm" /Fo $file "$PSScriptRoot\$source"
         if ($LASTEXITCODE -ne 0) { throw "Failed to compile $file" }
         & $Decompiler -D -V $file
@@ -65,6 +66,9 @@ foreach ($case in $cases) {
         }
         if ($entry -eq "mask" -and ($hlsl -match 'int2\(0\.5' -or $hlsl -notmatch '0\.5,\s*0\.25')) {
             throw "Truncated a float select in $file"
+        }
+        if ($entry -eq "minPrecisionAbs" -and $hlsl -notmatch 'max\(abs\([^)]+\),\s*abs\([^)]+\)\)') {
+            throw "Lost an absolute value around a minimum-precision operand in $file"
         }
         if ($entry -eq "wordcopy" -and (Get-Content -LiteralPath "$file.new.asm" -Raw) -notmatch "movc r\d\.\w, r\d\.\w, l\(1\), l\(0\)") {
             throw "Flushed a small integer copied between word registers in $file"

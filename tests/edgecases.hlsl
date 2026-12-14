@@ -12,6 +12,19 @@ float4 table(float2 uv : TEXCOORD0) : SV_Target
 {
     return param[1].tint * tex[NonUniformResourceIndex((uint)uv.x)].Sample(samp, uv);
 }
+
+RWBuffer<float2> magnitudes : register(u0);
+cbuffer MagnitudeInputs : register(b0)
+{
+    float4 values;
+};
+
+[numthreads(1, 1, 1)]
+void minPrecisionAbs()
+{
+    min16float4 v = (min16float4)values + 1;
+    magnitudes[0] = max(abs(v.zw), abs(v.xy));
+}
 #else
 cbuffer Camera : register(b2)
 {
