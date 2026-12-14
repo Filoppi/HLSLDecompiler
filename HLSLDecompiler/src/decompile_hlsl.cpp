@@ -5726,7 +5726,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1]));
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2]));
-						sprintf(buffer, "  %s = asfloat(cmp(%s != %s));\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s != %s) ? ~0u : 0u);\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5736,7 +5736,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1], true), true);
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], true), true);
-						sprintf(buffer, "  %s = asfloat(cmp(%s != %s));\n", writeTarget(op1), ci(convertToInt(op2)).c_str(), ci(convertToInt(op3)).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s != %s) ? ~0u : 0u);\n", writeTarget(op1), ci(convertToInt(op2)).c_str(), ci(convertToInt(op3)).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5746,7 +5746,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1]));
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2]));
-						sprintf(buffer, "  %s = asfloat(cmp(%s == %s));\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s == %s) ? ~0u : 0u);\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5756,7 +5756,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1], true), true);
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], true), true);
-						sprintf(buffer, "  %s = asfloat(cmp(%s == %s));\n", writeTarget(op1), ci(convertToInt(op2)).c_str(), ci(convertToInt(op3)).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s == %s) ? ~0u : 0u);\n", writeTarget(op1), ci(convertToInt(op2)).c_str(), ci(convertToInt(op3)).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5766,7 +5766,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1]));
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2]));
-						sprintf(buffer, "  %s = asfloat(cmp(%s < %s));\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s < %s) ? ~0u : 0u);\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5776,7 +5776,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1], true), true);
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], true), true);
-						sprintf(buffer, "  %s = asfloat(cmp(%s < %s));\n", writeTarget(op1), ci(convertToInt(op2)).c_str(), ci(convertToInt(op3)).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s < %s) ? ~0u : 0u);\n", writeTarget(op1), ci(convertToInt(op2)).c_str(), ci(convertToInt(op3)).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5786,7 +5786,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1], true), true);
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], true), true);
-						sprintf(buffer, "  %s = asfloat(cmp(%s < %s));\n", writeTarget(op1), ci(convertToUInt(op2)).c_str(), ci(convertToUInt(op3)).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s < %s) ? ~0u : 0u);\n", writeTarget(op1), ci(convertToUInt(op2)).c_str(), ci(convertToUInt(op3)).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5796,7 +5796,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1]));
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2]));
-						sprintf(buffer, "  %s = asfloat(cmp(%s >= %s));\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s >= %s) ? ~0u : 0u);\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5806,7 +5806,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1], true), true);
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], true), true);
-						sprintf(buffer, "  %s = asfloat(cmp(%s >= %s));\n", writeTarget(op1), ci(convertToInt(op2)).c_str(), ci(convertToInt(op3)).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s >= %s) ? ~0u : 0u);\n", writeTarget(op1), ci(convertToInt(op2)).c_str(), ci(convertToInt(op3)).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -5816,7 +5816,7 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1], true), true);
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], true), true);
-						sprintf(buffer, "  %s = asfloat(cmp(%s >= %s));\n", writeTarget(op1), ci(convertToUInt(op2)).c_str(), ci(convertToUInt(op3)).c_str());
+						sprintf(buffer, "  %s = asfloat(cmp(%s >= %s) ? ~0u : 0u);\n", writeTarget(op1), ci(convertToUInt(op2)).c_str(), ci(convertToUInt(op3)).c_str());
 						appendOutput(buffer);
 						addBoolean(op1);
 						break;
@@ -6360,8 +6360,8 @@ public:
 						break;
 
 					case OPCODE_RET:
-						sprintf(buffer, "  return;\n");
-						appendOutput(buffer);
+						if (iNr + 1 < inst_count)
+							appendOutput("  return;\n");
 						break;
 
 						// Missing opcode needed for WatchDogs. Used as "retc_nz r0.x"
@@ -6457,10 +6457,9 @@ public:
 
 	void WriteAddOnDeclarations()
 	{
-		string declaration = 
-			"\n\n"
-			"// 3Dmigoto declarations\n";
+		string declaration;
 
+		// Historically the macro supplied the sign. Emit DXBC's full bit mask explicitly now.
 		// Also inject the helper macro of 'cmp' to fix any boolean comparisons.
 		// This is a bit of a hack, but simply adds a "-" in front of the comparison,
 		// which negates the bool comparison from 1:0 to -1:0. 
@@ -6470,10 +6469,10 @@ public:
 		// variants for different swizzle sizes, like .xy or .xyz.
 
 		declaration +=
-			"#define cmp -\n"
-			"// FXC can flush asfloat(smallInteger) to zero, even if the next operation is asuint.\n"
-			"// These factors multiply to 1 modulo 2^32. FXC folds them away after range analysis.\n"
-			"#define asfloatbits(value) asfloat((asuint(value) * 3u) * 0xaaaaaaabu)\n";
+			"#define cmp\n";
+		// FXC can flush asfloat(smallInteger) to zero, even if the next operation is asuint.
+		// These factors multiply to 1 modulo 2^32. FXC folds them away after range analysis.
+		declaration += "#define asfloatbits(value) asfloat((asuint(value) * 3u) * 0xaaaaaaabu)\n";
 
 		if (G->IniParamsReg >= 0) {
 			declaration +=
@@ -6498,17 +6497,6 @@ public:
 	}
 
 
-	// Header for the file, version and time stamp.  Skipping first line of file, to allow
-	// it to be used for on-screen comments.
-
-	void WriteHeaderDeclarations()
-	{
-		string header =
-			"// ---- Created with 3Dmigoto v" + string(VER_FILE_VERSION_STR) + " on " + LogTime();
-
-		// using .begin() to ensure first lines in files.
-		mOutput.insert(mOutput.begin(), header.c_str(), header.c_str() + header.length());
-	}
 };
 
 const string DecompileBinaryHLSL(ParseParameters &params, bool &patched, std::string &shaderModel, bool &errorOccurred)
@@ -6571,12 +6559,13 @@ const string DecompileBinaryHLSL(ParseParameters &params, bool &patched, std::st
 			d.WriteZeroOutputSignature(params.decompiled, params.decompiledSize);
 		}
 		d.mOutput.push_back('}');
-		d.WriteHeaderDeclarations();
 
 		shaderModel = d.mShaderType;
 		errorOccurred = d.mErrorOccurred;
 		patched = d.mPatched;
-		return string(d.mOutput.begin(), d.mOutput.end());
+		string output(d.mOutput.begin(), d.mOutput.end());
+		output.erase(0, output.find_first_not_of("\r\n"));
+		return output;
 	}
 	catch (const std::exception &e)
 	{
