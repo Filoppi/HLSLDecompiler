@@ -2,6 +2,7 @@
 //
 
 #include "binary_decompiler.h"
+#include "debug_source.h"
 
 #include <D3DCompiler.h>
 #include "decompile_hlsl.h"
@@ -24,6 +25,8 @@ static void PrintHelp(int argc, char *argv[])
     LogInfo("usage: %s [OPTION] FILE...\n\n", argv[0]);
     LogInfo("  -D, --decompile\n");
     LogInfo("\t\t\tDecompile binary shaders with 3DMigoto's decompiler\n");
+    LogInfo("  --debug-source\n");
+    LogInfo("\t\t\tWith -D, append embedded source and PDB names as HLSL comments\n");
     // We can do this via fxc easily enough for now, and would need to pass in the shader model:
     // LogInfo("  -C, --compile\n");
     // LogInfo("\t\t\tCompile binary shaders with Microsoft's compiler\n");
@@ -77,6 +80,7 @@ struct CMDArgumentCache
     std::string reflection_reference;
     int disassemble_hexdump;
     bool decompile;
+    bool debug_source;
     bool decompile2;
     bool compile;
     bool disassemble_ms;
@@ -120,6 +124,10 @@ void parse_args(int argc, char *argv[])
             }
             if (!strcmp(arg, "-D") || !strcmp(arg, "--decompile")) {
                 args_cache.decompile = true;
+                continue;
+            }
+            if (!strcmp(arg, "--debug-source")) {
+                args_cache.debug_source = true;
                 continue;
             }
             if (!strcmp(arg, "-E") || !strcmp(arg, "--decompile-string")) {
@@ -190,6 +198,10 @@ void parse_args(int argc, char *argv[])
         args_cache.files.emplace_back(arg);
     }
 
+    if (args_cache.debug_source && !args_cache.decompile) {
+        LogInfo("--debug-source requires -D or --decompile\n");
+        PrintHelp(argc, argv);
+    }
     if (args_cache.files.empty()) PrintHelp(argc, argv);
     if (args_cache.decompile + args_cache.decompile2 + args_cache.compile
         + args_cache.disassemble_ms
@@ -606,6 +618,7 @@ static int process(std::string const *filename)
         LogInfo("Decompiling %s...\n", filename->c_str());
         hret = Decompile(srcData.data(), srcData.size(), &output, &model);
         if (FAILED(hret)) return EXIT_FAILURE;
+        if (args_cache.debug_source) AppendDebugSource(output, srcData);
 
         if (args_cache.validate)
         {

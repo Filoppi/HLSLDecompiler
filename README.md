@@ -21,6 +21,17 @@ cd bin/Release
 
 `-D` writes an `.hlsl` file alongside each input. Add `-V` to recompile the generated code with FXC at both optimization levels 0 and 3 before writing it. A successful compile does not guarantee identical rendering. `--wait-for-debugger` pauses for Enter before and after processing.
 
+# Names and embedded source
+The decompiler uses reflected constant buffer, texture and sampler names when available. If a name needs to change, for example when a sampler and texture share a name or a name starts with `$`, a comment records the original spelling. Stripped bindings use generated names.
+
+```shell
+./CMD_Decompiler.exe -D -V --debug-source path/to/shader.cso
+```
+
+`--debug-source` appends embedded source files from DXBC `SDBG` and `SPDB` chunks as line comments in the same HLSL file. The active code still comes from decompiling the instructions. If a `PRIV` chunk only names an external PDB, the comment gives its filename. The tool never opens paths from the shader. With no debug data the output stays the same.
+
+Check the comments before sharing the file. They can include original source code and local build paths.
+
 # Regression tests
 Run `.\tests\roundtrip.ps1` in a Visual Studio Developer PowerShell with the Windows SDK installed. For a Ninja build, pass `-Decompiler .\bin\CMD_Decompiler.exe`. The tests compile vertex, pixel and compute shaders with and without reflection, then decompile and recompile each one in `build\roundtrip`. They compare register assignments after optimization and check packed constants, swizzles, masks and SM 5.1 resource arrays. Use a Windows SDK version of FXC with SM 5.1 support.
 

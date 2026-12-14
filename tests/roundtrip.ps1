@@ -93,3 +93,21 @@ foreach ($case in $cases) {
         }
     }
 }
+
+# Verify that source comments stay opt-in and that the compiler ignores the entire footer.
+$debugFile = "$dir\embedded.cso"
+$debugPath = [IO.Path]::ChangeExtension($debugFile, "hlsl")
+& $Fxc /nologo /T ps_5_0 /E ps /Zi /Fo $debugFile "$PSScriptRoot\roundtrip.hlsl"
+if ($LASTEXITCODE) { throw "Failed to compile debug shader" }
+& $Decompiler -D $debugFile
+if ($LASTEXITCODE) { throw "Failed to decompile debug shader" }
+$plain = Get-Content -LiteralPath $debugPath -Raw
+& $Decompiler -D -V --debug-source $debugFile
+if ($LASTEXITCODE) { throw "Failed to decompile with debug source" }
+$annotated = Get-Content -LiteralPath $debugPath -Raw
+if (!$annotated.StartsWith($plain) -or $plain.Contains("Embedded source:") -or $annotated -notmatch '(?m)^// Embedded source: .*roundtrip.hlsl' -or $annotated -notmatch '(?m)^// float4 ps\(') {
+    throw "Lost original shader source or changed regular decompilation"
+}
+if ($annotated.Substring($plain.Length) -match '(?m)^(?!//)[^\r\n]') {
+    throw "Embedded shader source escaped its comments"
+}
