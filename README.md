@@ -9,7 +9,7 @@ Translate hlsl shader binary to dxbc or hlsl source code. You can use it alone, 
 # Getting started
 ```shell
 # Compile
-git clone https://github.com/YUZHIGUIYI/HLSLDecompiler.git
+git clone https://github.com/Filoppi/HLSLDecompiler.git
 cd HLSLDecompiler
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config=Release
