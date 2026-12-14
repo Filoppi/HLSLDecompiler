@@ -42,3 +42,7 @@ Check generated signatures before replacing one stage of a pipeline. FXC can com
 
 3. RenderDoc -> Pipeline State View -> Choose Any Shader Stage -> Edit -> Decompile with ${Name}
 4. Modify shader as you wish, and click Refresh button to see the change
+
+# License
+This fork is distributed under the GNU General Public License version 3, see `LICENSE`. It includes code from 3Dmigoto releases that were already under GPLv3.
+The original MIT notice of the 3Dmigoto project authors (listed in `AUTHORS.txt`) is kept in `LICENSE.MIT`. `crc32c.cpp` and `pstdint.h` keep the licenses stated in their headers.
