@@ -355,6 +355,14 @@ static void ReadResources(const uint32_t* pui32Tokens,//in
     for(i=0; i < ui32NumResourceBindings; ++i)
     {
         pui32ResourceBindings = ReadResourceBinding(pui32FirstToken, pui32ResourceBindings, psResBindings+i);
+		if (psShaderInfo->ui32MajorVersion == 5 && psShaderInfo->ui32MinorVersion == 1)
+		{
+			// SM5.1 appends the register space and range ID. Key reflection by range ID,
+			// as the same register can be bound in multiple spaces.
+			psResBindings[i].ui32BindPoint = pui32ResourceBindings[1];
+			psResBindings[i].ui32BindCount = 1;
+			pui32ResourceBindings += 2;
+		}
 		ASSERT(psResBindings[i].ui32BindPoint < MAX_RESOURCE_BINDINGS);
 	}
 

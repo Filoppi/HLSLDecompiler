@@ -335,6 +335,12 @@ uint32_t DecodeOperand (const uint32_t *pui32Tokens, Operand* psOperand)
         ui32NumTokens++;
     }
 
+	// A descriptor range ID precedes the array index in shader model 5.1.
+	if ((psOperand->iIndexDims >= 2 && (psOperand->eType == OPERAND_TYPE_RESOURCE || psOperand->eType == OPERAND_TYPE_SAMPLER ||
+		psOperand->eType == OPERAND_TYPE_UNORDERED_ACCESS_VIEW)) ||
+		(psOperand->iIndexDims == 3 && psOperand->eType == OPERAND_TYPE_CONSTANT_BUFFER))
+		psOperand->ui32RegisterNumber = psOperand->aui32ArraySizes[0];
+
 	psOperand->specialName.clear();
 
     return ui32NumTokens;

@@ -167,6 +167,101 @@ public:
 	set<pair<ResourceGroup, uint32_t>> mWordBuffers;
 	string mRuntimeInput;
 
+	// SM5.1 operands are keyed by range ID, with a separate absolute descriptor index.
+	// Keep that ID through translation and restore the physical binding at declaration time.
+	bool model51 = false;
+	struct DescriptorRange
+	{
+		uint32_t first, last, space;
+		bool array() const { return first != last; }
+	};
+	map<string, DescriptorRange> ranges;
+
+	static string RangeIndex(string index, uint32_t first, bool nonUniform)
+	{
+		size_t add = index.find('+');
+		string relative;
+		if (!isdigit((unsigned char)index[0]))
+		{
+			relative = "asint(" + index.substr(0, add) + ")";
+			index = add == string::npos ? "0" : index.substr(add + 1);
+		}
+		long long offset = stoll(index) - first;
+		if (relative.empty()) relative = to_string(offset);
+		else if (offset) relative += (offset < 0 ? " - " : " + ") + to_string(abs(offset));
+		return nonUniform ? "NonUniformResourceIndex(" + relative + ")" : relative;
+	}
+
+	void ReadDescriptor(string &token, const string &line, size_t &pos)
+	{
+		size_t begin = token.find_first_not_of("-|");
+		if (begin == string::npos || !strchr("CTUS", token[begin])) return;
+		bool cb = token.compare(begin, 2, "CB") == 0;
+		size_t digit = begin + (cb ? 2 : 1);
+		if (digit >= token.size() || !isdigit((unsigned char)token[digit])) return;
+		size_t open = token.find('[', digit);
+		size_t close = token.find(']', open);
+		if (open == string::npos || close == string::npos) return;
+		string index = token.substr(open + 1, close - open - 1);
+		char kind = cb ? 'b' : (char)tolower(token[begin]);
+		int slot = atoi(token.c_str() + digit);
+		string key = kind + to_string(slot);
+		bool nonUniform = line.compare(pos, 15, " { nonuniform }") == 0;
+		if (nonUniform)
+		{
+			pos += 15;
+			if (pos < line.size() && line[pos] == ',') ++pos;
+		}
+		size_t colon = index.find(':');
+		if (colon != string::npos)
+		{
+			size_t space = line.find("space=");
+			string upper = index.substr(colon + 1);
+			ranges[key] = { (uint32_t)stoul(index), upper == "unbounded" || upper == "*" ? UINT32_MAX : (uint32_t)stoul(upper),
+				space == string::npos ? 0u : (uint32_t)stoul(line.substr(space + 6)) };
+		}
+		else if (!ranges.count(key))
+			throw runtime_error("Missing SM5.1 range for " + key);
+		else if (ranges.at(key).array())
+		{
+			string address = RangeIndex(index, ranges.at(key).first, nonUniform);
+			if (cb)
+			{
+				token.replace(begin, close + 1 - begin, "cb" + to_string(slot) + "[" + address + "]");
+				return;
+			}
+			auto &names = kind == 't' ? mTextureNames : kind == 'u' ? mUAVNames :
+				mSamplerComparisonNames.count(slot) ? mSamplerComparisonNames : mSamplerNames;
+			if (!names.count(slot)) throw runtime_error("Missing name for SM5.1 binding " + key);
+			string &name = names.at(slot);
+			name = name.substr(0, name.find('[')) + "[" + address + "]";
+		}
+		token.replace(begin, close + 1 - begin, cb ? "cb" + to_string(slot) : key);
+	}
+
+	void RestoreBindings(string &output) const
+	{
+		size_t pos = 0;
+		while ((pos = output.find(" : register(", pos)) != string::npos)
+		{
+			size_t end = output.find(')', pos);
+			string key = output.substr(pos + 12, end - pos - 12);
+			if (!ranges.count(key)) throw runtime_error("Undeclared SM5.1 binding " + key);
+			const auto &range = ranges.at(key);
+			string binding = key[0] + to_string(range.first);
+			if (range.space) binding += ", space" + to_string(range.space);
+			if (range.array())
+			{
+				string count = range.last == UINT32_MAX ? "" : to_string(range.last - range.first + 1);
+				binding = "[" + count + "] : register(" + binding;
+				output.replace(pos, end - pos, binding);
+			}
+			else
+				output.replace(pos + 12, end - pos - 12, binding);
+			pos += binding.size();
+		}
+	}
+
 	map<string, string> mStructuredBufferTypes;
 	set<string> mStructuredBufferUsedNames;
 
@@ -1157,6 +1252,18 @@ public:
 				name, UCOUNTOF(name), type, UCOUNTOF(type), format, UCOUNTOF(format), dim, UCOUNTOF(dim),
 				bind, UCOUNTOF(bind), &arraySize);
 
+			bool cbArray = false;
+			if (model51)
+			{
+				char physical[48], count[32];
+				numRead = sscanf_s(c + pos, "// %s %s %s %s %s %s %s", name, UCOUNTOF(name), type, UCOUNTOF(type),
+					format, UCOUNTOF(format), dim, UCOUNTOF(dim), bind, UCOUNTOF(bind), physical, UCOUNTOF(physical), count, UCOUNTOF(count));
+				if (numRead != 7) throw runtime_error("Invalid SM5.1 resource binding");
+				cbArray = strcmp(count, "1") != 0;
+				// Each array occupies one range ID, regardless of the number of descriptors.
+				arraySize = 1;
+				numRead = 6;
+			}
 			if (numRead != 6 || arraySize < 1 || arraySize > 128)
 			{
 				logDecompileError("Error parsing resource declaration: " + string(c + pos, (std::min)(size - pos, size_t(80))));
@@ -1261,7 +1368,7 @@ public:
 			{
 				// A linker may give two different layouts the same name. Keep their slot bindings
 				// from dcl_constantbuffer in that case, since reflection order is not binding order.
-				auto inserted = mCBufferNames.emplace(name, slot);
+				auto inserted = mCBufferNames.emplace(name, cbArray ? -1 : slot);
 				if (!inserted.second) inserted.first->second = -1;
 			}
 			NextLine(c, pos, size);
@@ -1552,6 +1659,17 @@ public:
 		if (source[0] != 'i' && (sscanf_s(operand, "cb%d", &slot) != 1 || slot < 0 || slot > 15))
 		{
 			logDecompileError("Invalid constant buffer slot: " + source);
+			return;
+		}
+
+		if (model51 && slot >= 0 && ranges.at("b" + to_string(slot)).array())
+		{
+			size_t split = address.find("][");
+			if (split == string::npos) throw runtime_error("Missing cbuffer descriptor index");
+			string row = RangeIndex(address.substr(split + 2), 0, false);
+			string value = "cb" + to_string(slot) + "[" + address.substr(0, split) + "].data[" + row + "]." + mask;
+			if (value.size() >= opcodeSize) throw runtime_error("Cbuffer expression too long");
+			strcpy_s(operand, opcodeSize, value.c_str());
 			return;
 		}
 
@@ -2562,6 +2680,15 @@ public:
 				token += ch;
 			}
 			if (depth != 0 || count == _countof(fields)) return 0;
+			if (model51 && count)
+			{
+				ReadDescriptor(token, line, i);
+				if (line.compare(i, 7, " space=") == 0 && !token.empty() && token.back() == ',')
+				{
+					token.pop_back();
+					i = line.size();
+				}
+			}
 			size_t reg = token.find_first_not_of("-|");
 			if (reg != string::npos && (token[reg] == 'x' || token.compare(reg, 2, "v[") == 0))
 			{
@@ -4328,7 +4455,14 @@ public:
 						return;
 					}
 					auto first = mCBufferData.lower_bound(bufIndex << 16);
-					if (first == mCBufferData.end() || (first->first >> 16) != bufIndex)
+					if (model51 && ranges.at("b" + to_string(bufIndex)).array())
+					{
+						sprintf_s(buffer, "struct CB%dData { float4 data[%d]; };\nConstantBuffer<CB%dData> cb%d : register(b%d);\n",
+							bufIndex, bufSize ? bufSize : 4096, bufIndex, bufIndex, bufIndex);
+						mOutput.insert(mOutput.begin(), buffer, buffer + strlen(buffer));
+						mCodeStartPos += strlen(buffer);
+					}
+					else if (first == mCBufferData.end() || (first->first >> 16) != bufIndex)
 					{
 						BufferEntry e;
 						e.bt = DT_float4;
@@ -6752,6 +6886,7 @@ const string DecompileBinaryHLSL(ParseParameters &params, bool &patched, std::st
 		std::unique_ptr<Shader> decoded(DecodeDXBC((uint32_t*)params.bytecode));
 		Shader *shader = decoded.get();
 		if (!shader) return string();
+		d.model51 = shader->ui32MajorVersion == 5 && shader->ui32MinorVersion == 1;
 		if (!shader->dx9Shader && !params.ZeroOutput && shader->asPhase[MAIN_PHASE].ppsInst[0].empty())
 			throw runtime_error("No instructions in the main shader phase");
 
@@ -6792,6 +6927,7 @@ const string DecompileBinaryHLSL(ParseParameters &params, bool &patched, std::st
 		patched = d.mPatched;
 		string output(d.mOutput.begin(), d.mOutput.end());
 		output.erase(0, output.find_first_not_of("\r\n"));
+		if (d.model51) d.RestoreBindings(output);
 		string helpers;
 		if (output.find("cmp(") != string::npos) helpers += "#define cmp\n";
 		// FXC can flush asfloat(smallInteger) to zero, even if the next operation is asuint.
