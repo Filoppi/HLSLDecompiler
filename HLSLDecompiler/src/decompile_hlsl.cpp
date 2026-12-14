@@ -519,6 +519,31 @@ public:
 	bool mIntegerICB = false;
 	bool multiThreadGroup = false;
 
+	// A one-element array starts a fresh signature register without changing interpolation.
+	// Keep genuinely packed fields as separate semantics in the same register.
+	static set<uint32_t> SeparateFields(const InOutSignature *sig, uint32_t count)
+	{
+		set<uint32_t> separate;
+		map<uint32_t, uint32_t> masks;
+		for (uint32_t i = 0; i < count; ++i) masks[sig[i].ui32Register] |= sig[i].ui32Mask;
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const auto &a = sig[i];
+			if (a.ui32Mask == 15 || !(a.ui32Mask & 1) || a.eSystemValueType != NAME_UNDEFINED) continue;
+			for (uint32_t j = 0; j < i; ++j)
+			{
+				const auto &b = sig[j];
+				if (b.ui32Register == a.ui32Register || a.eComponentType != b.eComponentType || b.eSystemValueType != NAME_UNDEFINED) continue;
+				if (bitset<4>(a.ui32Mask).count() + bitset<4>(masks[b.ui32Register]).count() <= 4)
+				{
+					separate.insert(i);
+					break;
+				}
+			}
+		}
+		return separate;
+	}
+
 	void WriteGeometrySignature(Shader *shader)
 	{
 		const ShaderInfo &info = *shader->sInfo;
@@ -573,6 +598,7 @@ public:
 			uint32_t count = output ? info.ui32NumOutputSignatures : info.ui32NumInputSignatures;
 			const auto *sig = output ? info.psOutputSignatures : info.psInputSignatures;
 			if (!count) continue;
+			const auto separate = SeparateFields(sig, count);
 			declarations += output ? "\nstruct GSOutput {\n" : "\nstruct GSInput {\n";
 			for (uint32_t i = 0; i < count; ++i)
 			{
@@ -588,7 +614,8 @@ public:
 				string type = param.eComponentType == INOUT_COMPONENT_UINT32 ? "uint" : param.eComponentType == INOUT_COMPONENT_SINT32 ? "int" : "float";
 				string field = "value" + to_string(i);
 				string slot = to_string(param.ui32Register);
-				declarations += "  " + type + (mask.size() > 1 ? to_string(mask.size()) : "") + " " + field + " : " + param.SemanticName + to_string(param.ui32SemanticIndex) + ";\n";
+				declarations += "  " + type + (mask.size() > 1 ? to_string(mask.size()) : "") + " " + field + (separate.count(i) ? "[1] : " : " : ") + param.SemanticName + to_string(param.ui32SemanticIndex) + ";\n";
+				if (separate.count(i)) field += "[0]";
 				if (output)
 				{
 					if (outputs.insert(param.ui32Register).second) locals += "  float4 o" + slot + " = 0;\n";
@@ -675,29 +702,41 @@ public:
 		auto emit = [&](const InOutSignature *sig, uint32_t count, bool output)
 		{
 			map<uint32_t, int> uses;
-			for (uint32_t i = 0; i < count; ++i) ++uses[sig[i].ui32Register];
-			set<string> declared;
-			// A one-element array starts a fresh signature register without changing interpolation.
-			// Keep genuinely packed fields as separate semantics in the same register.
-			set<uint32_t> separate;
-			if ((output && shader->eShaderType == VERTEX_SHADER) || (!output && shader->eShaderType == PIXEL_SHADER))
+			set<uint32_t> read;
+			for (uint32_t i = 0; i < count; ++i)
 			{
-				map<uint32_t, uint32_t> masks;
-				for (uint32_t i = 0; i < count; ++i) masks[sig[i].ui32Register] |= sig[i].ui32Mask;
+				++uses[sig[i].ui32Register];
+				if (sig[i].ui32ReadWriteMask) read.insert(sig[i].ui32Register);
+			}
+			set<string> declared;
+			set<uint32_t> separate;
+			map<uint32_t, string> groups;
+			if ((output && shader->eShaderType == VERTEX_SHADER) || (!output && shader->eShaderType == PIXEL_SHADER))
+				separate = SeparateFields(sig, count);
+			// Unused PS inputs have no interpolation declaration. Keep both halves
+			// of a packed register together without touching any live interpolant.
+			if (!output && shader->eShaderType == PIXEL_SHADER)
+			{
+				for (uint32_t i : separate)
+				{
+					const auto &p = sig[i];
+					if (p.eComponentType == INOUT_COMPONENT_FLOAT32 && uses[p.ui32Register] > 1 && !read.count(p.ui32Register))
+						groups[p.ui32Register] = "centroid ";
+				}
+			}
+			if (output && shader->eShaderType == VERTEX_SHADER)
+			{
+				// FXC can move the second field of a packed slot into an earlier hole, even
+				// if the first field is an array. Group the whole slot on the producer.
+				// The pixel shader specifies the actual interpolation mode.
 				for (uint32_t i = 0; i < count; ++i)
 				{
-					const auto &a = sig[i];
-					if (a.ui32Mask == 15 || !(a.ui32Mask & 1) || a.eSystemValueType != NAME_UNDEFINED) continue;
-					for (uint32_t j = 0; j < i; ++j)
-					{
-						const auto &b = sig[j];
-						if (b.ui32Register == a.ui32Register || a.eComponentType != b.eComponentType || b.eSystemValueType != NAME_UNDEFINED) continue;
-						if (bitset<4>(a.ui32Mask).count() + bitset<4>(masks[b.ui32Register]).count() <= 4)
-						{
-							separate.insert(i);
-							break;
-						}
-					}
+					const auto &p = sig[i];
+					if (uses[p.ui32Register] < 2 || p.eSystemValueType != NAME_UNDEFINED) continue;
+					if (p.eComponentType != INOUT_COMPONENT_FLOAT32)
+						groups[p.ui32Register] = "nointerpolation ";
+					else if (separate.count(i) && !groups.count(p.ui32Register))
+						groups[p.ui32Register] = "centroid ";
 				}
 			}
 			for (uint32_t i = 0; i < count; ++i)
@@ -729,7 +768,8 @@ public:
 					param.eComponentType == INOUT_COMPONENT_SINT32 ? "int" : "float";
 				string width = mask.size() > 1 ? to_string(mask.size()) : "";
 				string qualifier = output ? "out " : slot != UINT32_MAX ? GetInterpolation(shader, reg) : "";
-				const bool array = separate.count(i) != 0;
+				if (groups.count(slot) && (output || qualifier.empty())) qualifier += groups.at(slot);
+				const bool array = separate.count(i) && !groups.count(slot);
 				const bool alias = array || type != "float" || (slot != UINT32_MAX && (uses[slot] > 1 || mask != string("xyzw", mask.size())));
 				string name = reg;
 				if (alias)
