@@ -13,7 +13,12 @@ rem 		3.1. Edit -> Decompile with ${Name}
 rem 	4. Modify shader as you wish, and click Refresh button to see the change
 
 : decompile input_file
-"%~dp0CMD_Decompiler.exe" -D "%1"
+"%~dp0CMD_Decompiler.exe" -D "%~1"
+if errorlevel 1 exit /b 1
 
 : redirect to stdout
-for %%f in ("%1") do type "%%~dpnf.hlsl"
+if /i "%~x1"==".hlsl" (
+    type "%~1.hlsl"
+) else (
+    type "%~dpn1.hlsl"
+)

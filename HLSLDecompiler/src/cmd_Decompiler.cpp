@@ -12,6 +12,7 @@
                      // The DX9 decompiler is more interesting, which is unrelated to this flag.
 #include "util.h"
 #include "shader.h"
+#include <iostream>
 
 using namespace std;
 
@@ -26,6 +27,10 @@ static void PrintHelp(int argc, char *argv[])
     // We can do this via fxc easily enough for now, and would need to pass in the shader model:
     // LogInfo("  -C, --compile\n");
     // LogInfo("\t\t\tCompile binary shaders with Microsoft's compiler\n");
+    LogInfo("  -E, --decompile-string\n");
+    LogInfo("\t\t\tAssemble DXBC text and decompile to HLSL\n");
+    LogInfo("  --wait-for-debugger\n");
+    LogInfo("\t\t\tWait for Enter before and after processing the files\n");
     LogInfo("  -d, --disassemble, --disassemble-flugan\n");
     LogInfo("\t\t\tDisassemble binary shaders with Flugan's disassembler\n");
 
@@ -83,6 +88,7 @@ struct CMDArgumentCache
     bool validate;
     bool lenient;
     bool stop;
+    bool wait_for_debugger;
 };
 static CMDArgumentCache args_cache = {};
 
@@ -170,6 +176,10 @@ void parse_args(int argc, char *argv[])
                 args_cache.stop = true;
                 continue;
             }
+            if (!strcmp(arg, "--wait-for-debugger")) {
+                args_cache.wait_for_debugger = true;
+                continue;
+            }
             if (!strcmp(arg, "-v") || !strcmp(arg, "--verbose")) {
                 gLogDebug = true;
                 continue;
@@ -180,6 +190,7 @@ void parse_args(int argc, char *argv[])
         args_cache.files.emplace_back(arg);
     }
 
+    if (args_cache.files.empty()) PrintHelp(argc, argv);
     if (args_cache.decompile + args_cache.decompile2 + args_cache.compile
         + args_cache.disassemble_ms
         + args_cache.disassemble_flugan
@@ -196,10 +207,11 @@ void parse_args(int argc, char *argv[])
 // to bug in MS's disassembler that always prints floats with %f, which does
 // not have sufficient precision to reproduce a 32bit floating point value
 // exactly. Might still be useful for comparison:
-static HRESULT DisassembleMS(const void *pShaderBytecode, size_t BytecodeLength, std::string *asmText)
+static HRESULT DisassembleMS(const void *pShaderBytecode, size_t BytecodeLength, std::string *asmText, bool for_decompile = false)
 {
     MSComPtr<ID3DBlob> disassembly = nullptr;
     UINT flags = D3D_DISASM_ENABLE_DEFAULT_VALUE_PRINTS;
+    if (for_decompile) flags |= D3D_DISASM_DISABLE_DEBUG_INFO;
     std::string comments = "//   using 3Dmigoto command line v" + string(VER_FILE_VERSION_STR) + " on " + LogTime() + "//\n";
     HRESULT hr = D3DDisassemble(pShaderBytecode, BytecodeLength, flags, comments.c_str(), disassembly.GetAddressOf());
 
@@ -209,7 +221,7 @@ static HRESULT DisassembleMS(const void *pShaderBytecode, size_t BytecodeLength,
         return hr;
     }
 
-    LogInfo("\n*** Be careful of the precision issue of 32bit floating point value due to MS disassembler's bug!\n");
+    if (!for_decompile) LogInfo("\n*** Be careful of the precision issue of 32bit floating point value due to MS disassembler's bug!\n");
 
     // Successfully disassembled into a Blob.  Let's turn it into a C++ std::string
     // so that we don't have a null byte as a terminator.  If written to a file,
@@ -392,7 +404,7 @@ static HRESULT Decompile(const void *pShaderBytecode, size_t BytecodeLength, std
 	bool errorOccurred = false;
 	std::string disassembly;
 
-	HRESULT hret = DisassembleMS(pShaderBytecode, BytecodeLength, &disassembly);
+	HRESULT hret = DisassembleMS(pShaderBytecode, BytecodeLength, &disassembly, true);
 	if (FAILED(hret))
 		return E_FAIL;
 
@@ -466,6 +478,12 @@ static int ReadInput(std::vector<T> *srcData, std::string const *filename)
     }
 
     DWORD srcDataSize = GetFileSize(fp, nullptr);
+    if (srcDataSize == INVALID_FILE_SIZE || !srcDataSize)
+    {
+        LogInfo("    Invalid or empty input file: %s\n", filename->c_str());
+        CloseHandle(fp);
+        return EXIT_FAILURE;
+    }
     srcData->resize(srcDataSize);
 
     BOOL bret = ReadFile(fp, srcData->data(), srcDataSize, &readSize, nullptr);
@@ -492,15 +510,22 @@ static int WriteOutput(std::string const *in_filename, char const *extension, st
 
 	// Also handles the case where the file has no extension (well, unless
 	// some fool does foo.bar\baz):
-	std::string out_filename = in_filename->substr(0, in_filename->rfind(".")) + extension;
+	size_t dot = in_filename->rfind('.');
+	size_t slash = in_filename->find_last_of("/\\");
+	if (slash != string::npos && dot < slash) dot = string::npos;
+	std::string out_filename = in_filename->substr(0, dot) + extension;
+	if (!_stricmp(out_filename.c_str(), in_filename->c_str())) out_filename = *in_filename + extension;
 	LogInfo("  -> %s\n", out_filename.c_str());
 
 	fopen_s(&fp, out_filename.c_str(), "wb");
 	if (!fp)
+	{
+		LogInfo("    Cannot open output file: %s\n", out_filename.c_str());
 		return EXIT_FAILURE;
+	}
 
-	fwrite(output->c_str(), 1, output->size(), fp);
-	fclose(fp);
+	size_t written = fwrite(output->c_str(), 1, output->size(), fp);
+	if (fclose(fp) || written != output->size()) return EXIT_FAILURE;
 
 	return EXIT_SUCCESS;
 }
@@ -618,6 +643,21 @@ int main(int argc, char *argv[])
     int rc = EXIT_SUCCESS;
 
     parse_args(argc, argv);
+    // Keep unattended decompilation failures out of Windows modal error dialogs.
+    if (!args_cache.wait_for_debugger)
+        SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+
+    //std::cout << "Press Enter to exit...";
+    //std::cin.get(); // Waits for Enter key
+    if (args_cache.wait_for_debugger)
+    {
+        std::cout << "PID: " << GetCurrentProcessId() << "\n";
+        std::cout << "Attach debugger and press Enter...\n";
+        std::cin.get(); // Wait until you attach
+    }
+
+    //char* fake = "-D \"Material_0xB1DBF089.ps_5_0.cso\"";
+    //argv[0] = fake;
 
     for (string const &filename : args_cache.files)
     {
@@ -629,7 +669,11 @@ int main(int argc, char *argv[])
             LogInfo("\n*** UNHANDLED EXCEPTION: %s\n", e.what());
             rc = EXIT_FAILURE;
         }
-        if (rc && args_cache.stop) return rc;
+        if (rc && args_cache.stop)
+        {
+            if (args_cache.wait_for_debugger) std::cin.get(); // Wait until you attach
+            return rc;
+        }
     }
 
     if (rc)
@@ -637,6 +681,7 @@ int main(int argc, char *argv[])
         LogInfo("\n*** At least one error occurred during run ***\n");
     }
 
+    if (args_cache.wait_for_debugger) std::cin.get(); // Wait until you attach
     return rc;
 }
 
