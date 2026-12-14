@@ -4874,10 +4874,8 @@ public:
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], true), true);
 						if ((isBoolean(op2) || isBoolean(op3)) && !hasSubnormalLiteral(instr->asOperands[1]) && !hasSubnormalLiteral(instr->asOperands[2]))
 						{
-							fixImm(op12, instr->asOperands[1]);
-							fixImm(op13, instr->asOperands[2]);
-							applySwizzle(op1, fixImm(op12, instr->asOperands[11], true), true);
-							applySwizzle(op1, fixImm(op13, instr->asOperands[12], true), true);
+							applySwizzle(op1, fixImm(op12, instr->asOperands[1]));
+							applySwizzle(op1, fixImm(op13, instr->asOperands[2]));
 							char *cmp = isBoolean(op2) ? op12 : op13;
 							char *arg = isBoolean(op2) ? op13 : op12;
 							sprintf(buffer, "  %s = asuint(%s) ? %s : 0.0;\n", writeTarget(op1), ci(cmp).c_str(), ci(arg).c_str());
