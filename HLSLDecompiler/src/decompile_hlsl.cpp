@@ -149,6 +149,14 @@ public:
 
 	// Resources.
 	map<string, int> mCBufferNames;
+	map<int, string> mCBufferIdentifiers;
+	string bindingAliases;
+
+	string CBufferIdentifier(int slot) const
+	{
+		auto it = mCBufferIdentifiers.find(slot);
+		return it == mCBufferIdentifiers.end() ? "cb" + to_string(slot) : it->second;
+	}
 
 	map<int, string> mSamplerNames;
 	map<int, int>    mSamplerNamesArraySize;
@@ -1256,9 +1264,33 @@ public:
 		return format;
 	}
 
-	void ReadResourceBindings(const char *c, size_t size)
+	static string BindingIdentifier(string name)
+	{
+		for (char &ch : name)
+			if (!isalnum(static_cast<unsigned char>(ch))) ch = '_';
+		if (!name.empty() && isdigit(static_cast<unsigned char>(name[0]))) name.insert(0, "_");
+		return name;
+	}
+
+	void ReadResourceBindings(const ShaderInfo &info, const char *c, size_t size)
 	{
 		mCBufferNames.clear();
+		mCBufferIdentifiers.clear();
+		bindingAliases.clear();
+
+		// Legacy combined samplers share the texture's name. Reserve texture names
+		// before reading the table since samplers normally appear first.
+		set<string> originalNames, nonSamplers, used;
+		for (uint32_t i = 0; i < info.ui32NumResourceBindings; ++i)
+		{
+			const auto &binding = info.psResourceBindings[i];
+			originalNames.insert(binding.Name);
+			if (binding.eType != RTYPE_SAMPLER) nonSamplers.insert(BindingIdentifier(binding.Name));
+		}
+		for (uint32_t i = 0; i < info.ui32NumConstantBuffers; ++i)
+			for (const auto &field : info.psConstantBuffers[i].asVars)
+				originalNames.insert(field.Name);
+
 		mSamplerNames.clear();
 		mSamplerNamesArraySize.clear();
 		mSamplerComparisonNames.clear();
@@ -1324,13 +1356,20 @@ public:
 			}
 
 			string bindingName = name;
-			if (strcmp(type, "cbuffer"))
-				for (char *ch = name; *ch; ++ch)
-					if (!isalnum(static_cast<unsigned char>(*ch))) *ch = '_';
+			string baseName = BindingIdentifier(bindingName);
+			bool sampler = !strcmp(type, "sampler") || !strcmp(type, "sampler_c");
+			if (BufferMemberName(baseName, slot, false) != baseName || baseName == "main" || baseName == "asfloatbits")
+				baseName = "resource_" + baseName;
+			if (sampler && (nonSamplers.count(baseName) || baseName == "sampler"))
+				baseName += "_s";
+			while (used.count(baseName) || (baseName != bindingName && originalNames.count(baseName)))
+				baseName += "_";
+			used.insert(baseName);
+			if (baseName != bindingName)
+				bindingAliases += "// " + baseName + " was named " + bindingName + " in reflection.\n";
 
 			if (!strcmp(type, "sampler"))
 			{
-				string baseName = string(name) + "_s";
 				mSamplerNames[slot] = baseName;
 				mSamplerNamesArraySize[slot] = arraySize;
 				if (arraySize > 1)
@@ -1339,7 +1378,6 @@ public:
 			}
 			else if (!strcmp(type, "sampler_c"))
 			{
-				string baseName = string(name) + "_s";
 				mSamplerComparisonNames[slot] = baseName;
 				mSamplerComparisonNamesArraySize[slot] = arraySize;
 				if (arraySize > 1)
@@ -1348,9 +1386,6 @@ public:
 			}
 			else if (!strcmp(type, "texture") || !strcmp(type, "UAV"))
 			{
-				string baseName = name;
-				if (BufferMemberName(baseName, slot, false) != baseName)
-					baseName = "resource_" + baseName;
 				string element = resourceFormat(format);
 				map<int, string> *mNames = &mTextureNames;
 				map<int, int>    *mNamesArraySize = &mTextureNamesArraySize;
@@ -1411,6 +1446,7 @@ public:
 			{
 				// A linker may give two different layouts the same name. Keep their slot bindings
 				// from dcl_constantbuffer in that case, since reflection order is not binding order.
+				mCBufferIdentifiers[slot] = baseName;
 				auto inserted = mCBufferNames.emplace(name, cbArray ? -1 : slot);
 				if (!inserted.second) inserted.first->second = -1;
 			}
@@ -1713,7 +1749,7 @@ public:
 			size_t split = address.find("][");
 			if (split == string::npos) throw runtime_error("Missing cbuffer descriptor index");
 			string row = RangeIndex(address.substr(split + 2), 0, false);
-			string value = "cb" + to_string(slot) + "[" + address.substr(0, split) + "].data[" + row + "]." + mask;
+			string value = CBufferIdentifier(slot) + "[" + address.substr(0, split) + "].data[" + row + "]." + mask;
 			if (value.size() >= opcodeSize) throw runtime_error("Cbuffer expression too long");
 			strcpy_s(operand, opcodeSize, value.c_str());
 			return;
@@ -1943,8 +1979,7 @@ public:
 			if (bufferRegister == -1) continue;
 			// Write declaration.
 			char buffer[1024];
-			if (name[0] == '$') name[0] = '_';
-			sprintf_s(buffer, "\ncbuffer %s : register(b%d)\n{\n", name, bufferRegister);
+			sprintf_s(buffer, "\ncbuffer %s : register(b%d)\n{\n", CBufferIdentifier(bufferRegister).c_str(), bufferRegister);
 			mOutput.insert(mOutput.end(), buffer, buffer + strlen(buffer));
 			do
 			{
@@ -4576,8 +4611,8 @@ public:
 					auto first = mCBufferData.lower_bound(bufIndex << 16);
 					if (model51 && ranges.at("b" + to_string(bufIndex)).array())
 					{
-						sprintf_s(buffer, "struct CB%dData { float4 data[%d]; };\nConstantBuffer<CB%dData> cb%d : register(b%d);\n",
-							bufIndex, bufSize ? bufSize : 4096, bufIndex, bufIndex, bufIndex);
+						sprintf_s(buffer, "struct CB%dData { float4 data[%d]; };\nConstantBuffer<CB%dData> %s : register(b%d);\n",
+							bufIndex, bufSize ? bufSize : 4096, bufIndex, CBufferIdentifier(bufIndex).c_str(), bufIndex);
 						mOutput.insert(mOutput.begin(), buffer, buffer + strlen(buffer));
 						mCodeStartPos += strlen(buffer);
 					}
@@ -4590,10 +4625,10 @@ public:
 							bufSize = 4096;
 						e.matrixRow = 0;
 						e.isRowMajor = false;
-						sprintf(buffer, "cbuffer cb%d : register(b%d)\n"
+						sprintf(buffer, "cbuffer %s : register(b%d)\n"
 							"{\n"
 							"  float4 cb%d[%d];\n"
-							"}\n\n", bufIndex, bufIndex, bufIndex, bufSize);
+							"}\n\n", CBufferIdentifier(bufIndex).c_str(), bufIndex, bufIndex, bufSize);
 						mOutput.insert(mOutput.begin(), buffer, buffer + strlen(buffer));
 						mCodeStartPos += strlen(buffer);
 						for (int j = 0; j < bufSize; ++j)
@@ -7008,7 +7043,7 @@ const string DecompileBinaryHLSL(ParseParameters &params, bool &patched, std::st
 		else
 		{
 			d.ParseStructureDefinitions(shader, params.decompiled, params.decompiledSize);
-			d.ReadResourceBindings(params.decompiled, params.decompiledSize);
+			d.ReadResourceBindings(*shader->sInfo, params.decompiled, params.decompiledSize);
 			d.ResolveResourceTypes(shader);
 		}
 
@@ -7056,6 +7091,7 @@ const string DecompileBinaryHLSL(ParseParameters &params, bool &patched, std::st
 		if (output.find("asfloatbits(") != string::npos)
 			helpers += "#define asfloatbits(value) asfloat((asuint(value) * 3u) * 0xaaaaaaabu)\n";
 		if (!helpers.empty()) output.insert(0, helpers + "\n");
+		if (!d.bindingAliases.empty()) output.insert(0, d.bindingAliases + "\n");
 		return output;
 	}
 	catch (const std::exception &e)

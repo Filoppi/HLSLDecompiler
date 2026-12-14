@@ -28,6 +28,7 @@ $cases = @(
     @("ps_5_0", "colorScalePS"),
     @("ps_5_0", "bits"),
     @("ps_5_0", "indexedMin"),
+    @("ps_5_0", "combinedSampler"),
     @("ps_5_0", "packedPS"),
     @("ps_5_1", "table"),
     @("cs_5_1", "minPrecisionAbs"),
@@ -40,6 +41,7 @@ foreach ($case in $cases) {
         $file = "$dir\$entry-$profile-$mode.cso"
         $flags = @()
         if ($mode -eq "stripped") { $flags += "/Qstrip_reflect" }
+        if ($entry -eq "combinedSampler") { $flags += "/Gec", "/DLEGACY_SAMPLER=1" }
         if ($entry -eq "cs") { $flags += "/DCOMPUTE=1" }
         if ($profile.EndsWith("_5_1")) { $flags += "/DMODEL51=1" }
         & $Fxc /nologo /T $profile /E $entry @flags /Fc "$file.asm" /Fo $file "$PSScriptRoot\$source"
@@ -64,6 +66,15 @@ foreach ($case in $cases) {
         }
         if ($entry -eq "outline" -and $mode -eq "full" -and $hlsl -notmatch '-float2\(outlineThinFade\.x, outlineThinMax\)') {
             throw "Lost a lane in the packed constant buffer swizzle in $file"
+        }
+        if ($entry -eq "ps" -and $mode -eq "full" -and ($hlsl -cnotmatch 'SamplerState linearSampler :' -or $hlsl -cnotmatch 'source\.Sample\(linearSampler,' -or $hlsl -cnotmatch 'cbuffer Params :')) {
+            throw "Lost reflected resource names in $file"
+        }
+        if ($entry -eq "table" -and $mode -eq "full" -and ($hlsl -cnotmatch 'param\[3\] : register' -or $hlsl -cnotmatch 'param\[1\]\.data' -or $hlsl -cnotmatch 'SamplerState samp :')) {
+            throw "Lost reflected descriptor names in $file"
+        }
+        if ($entry -eq "combinedSampler" -and $mode -eq "full" -and ($hlsl -cnotmatch 'legacy : register\(t' -or $hlsl -cnotmatch 'SamplerComparisonState legacy_s :' -or $hlsl -cnotmatch 'SamplerState legacy_s_ :')) {
+            throw "Combined sampler hid a reflected resource in $file"
         }
         if ($entry -eq "indexedMin" -and $hlsl -notmatch 'float4 x\d+\[4\] = \(float4\[4\]\)0;') {
             throw "Missing initializer for array filled by a loop in $file"

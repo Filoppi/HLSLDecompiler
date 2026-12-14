@@ -90,6 +90,17 @@ float4 packedPS(float2 a : TEXCOORD0, float2 b : TEXCOORD1, float scale : TEXCOO
     return float4(a.yx, b.xy) * float4(rgb, scale);
 }
 
+#ifdef LEGACY_SAMPLER
+sampler2D legacy : register(s1);
+Texture2D shadowMap : register(t2);
+SamplerComparisonState legacy_s : register(s3);
+
+float4 combinedSampler(float2 uv : TEXCOORD0) : SV_Target
+{
+    return tex2D(legacy, uv) + shadowMap.SampleCmpLevelZero(legacy_s, uv, 0.3);
+}
+#endif
+
 float indexedMin(float4 value : TEXCOORD0) : SV_Target
 {
     float distances[4];
