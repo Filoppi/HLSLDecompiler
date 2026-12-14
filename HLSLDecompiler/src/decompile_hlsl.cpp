@@ -25,6 +25,7 @@
 #include <vector>
 #include <set>
 #include <algorithm>
+#include <bitset>
 
 #include "decompile_hlsl.h"
 
@@ -130,7 +131,7 @@ struct ConstantValue
 // Convenience routine to calculate just the number of swizzle components.
 // Used for ibfe.  Inputs like 'o1.xy', return 2.
 
-static string swizCount(char *operand)
+static string swizCount(const char *operand)
 {
 	const char *dot = operand ? strrchr(operand, '.') : nullptr;
 	if (!dot || strchr(dot, ']'))
@@ -421,6 +422,7 @@ public:
 
 	string mOutputAssignments;
 	bool mIntegerICB = false;
+	bool multiThreadGroup = false;
 
 	void WriteGeometrySignature(Shader *shader)
 	{
@@ -480,6 +482,9 @@ public:
 			for (uint32_t i = 0; i < count; ++i)
 			{
 				const auto &param = sig[i];
+				// The primitive ID has its own declaration and no per-vertex register.
+				if (!output && param.ui32Register == UINT32_MAX && param.eSystemValueType == NAME_PRIMITIVE_ID)
+					continue;
 				if (param.ui32Stream || param.ui32Register >= 32)
 					throw runtime_error("Unsupported geometry shader stream or register");
 				string mask;
@@ -509,7 +514,7 @@ public:
 		if (slots)
 		{
 			string count = to_string(vertices);
-			args += "  " + primitive + " GSInput vertices[" + count + "],\n";
+			args = "  " + primitive + " GSInput vertices[" + count + "],\n" + args;
 			locals += "  float4 v[" + count + "][" + to_string(slots) + "];\n";
 			locals += "  [unroll] for (int i = 0; i < " + count + "; ++i) {\n" + vertexInputs + "  }\n";
 		}
@@ -522,13 +527,14 @@ public:
 	void WriteDX11Signature(Shader *shader)
 	{
 		if (shader->eShaderType == GEOMETRY_SHADER) return WriteGeometrySignature(shader);
-		string attributes, args, locals;
+		string attributes, args, generatedInputs, locals;
 		const ShaderInfo &info = *shader->sInfo;
 		for (const Declaration &decl : shader->asPhase[MAIN_PHASE].ppsDecl[0])
 		{
 			if (decl.eOpcode == OPCODE_DCL_THREAD_GROUP)
 			{
 				const auto &threads = decl.value.aui32WorkGroupSize;
+				multiThreadGroup = threads[0] * threads[1] * threads[2] > 1;
 				attributes += "[numthreads(" + to_string(threads[0]) + ", " + to_string(threads[1]) + ", " + to_string(threads[2]) + ")]\n";
 			}
 			if (decl.eOpcode == OPCODE_DCL_GLOBAL_FLAGS && (decl.value.ui32GlobalFlags & GLOBAL_FLAG_FORCE_EARLY_DEPTH_STENCIL))
@@ -547,7 +553,8 @@ public:
 				case OPERAND_TYPE_INPUT_COVERAGE_MASK: reg = "vCoverage"; semantic = "SV_Coverage"; width.clear(); break;
 				default: continue;
 			}
-			args += "  uint" + width + " in_" + reg + " : " + semantic + ",\n";
+			string &inputs = semantic == "SV_Coverage" ? generatedInputs : args;
+			inputs += "  uint" + width + " in_" + reg + " : " + semantic + ",\n";
 			mRuntimeInput = "asuint(" + reg + ".x)";
 			locals += "  float" + width + " " + reg + " = asfloatbits(in_" + reg + ");\n";
 		}
@@ -575,6 +582,29 @@ public:
 			map<uint32_t, int> uses;
 			for (uint32_t i = 0; i < count; ++i) ++uses[sig[i].ui32Register];
 			set<string> declared;
+			// A one-element array starts a fresh signature register without changing interpolation.
+			// Keep genuinely packed fields as separate semantics in the same register.
+			set<uint32_t> separate;
+			if ((output && shader->eShaderType == VERTEX_SHADER) || (!output && shader->eShaderType == PIXEL_SHADER))
+			{
+				map<uint32_t, uint32_t> masks;
+				for (uint32_t i = 0; i < count; ++i) masks[sig[i].ui32Register] |= sig[i].ui32Mask;
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					const auto &a = sig[i];
+					if (a.ui32Mask == 15 || !(a.ui32Mask & 1) || a.eSystemValueType != NAME_UNDEFINED) continue;
+					for (uint32_t j = 0; j < i; ++j)
+					{
+						const auto &b = sig[j];
+						if (b.ui32Register == a.ui32Register || a.eComponentType != b.eComponentType || b.eSystemValueType != NAME_UNDEFINED) continue;
+						if (bitset<4>(a.ui32Mask).count() + bitset<4>(masks[b.ui32Register]).count() <= 4)
+						{
+							separate.insert(i);
+							break;
+						}
+					}
+				}
+			}
 			for (uint32_t i = 0; i < count; ++i)
 			{
 				const auto &param = sig[i];
@@ -593,7 +623,7 @@ public:
 					else if (!_stricmp(semantic.c_str(), "SV_StencilRef")) reg = "oStencilRef";
 					else if (!_stricmp(semantic.c_str(), "SV_PrimitiveID")) reg = "vPrim";
 					else { logDecompileError("Unknown system value " + semantic); continue; }
-					if (!output && reg == "vCoverage" && args.find("in_vCoverage") != string::npos) continue;
+					if (!output && reg == "vCoverage" && generatedInputs.find("in_vCoverage") != string::npos) continue;
 					mask = "x";
 				}
 				else
@@ -604,7 +634,8 @@ public:
 					param.eComponentType == INOUT_COMPONENT_SINT32 ? "int" : "float";
 				string width = mask.size() > 1 ? to_string(mask.size()) : "";
 				string qualifier = output ? "out " : slot != UINT32_MAX ? GetInterpolation(shader, reg) : "";
-				const bool alias = type != "float" || (slot != UINT32_MAX && (uses[slot] > 1 || mask != string("xyzw", mask.size())));
+				const bool array = separate.count(i) != 0;
+				const bool alias = array || type != "float" || (slot != UINT32_MAX && (uses[slot] > 1 || mask != string("xyzw", mask.size())));
 				string name = reg;
 				if (alias)
 				{
@@ -612,20 +643,25 @@ public:
 					if (declared.insert(reg).second)
 						locals += "  float4 " + reg + " = 0;\n";
 					string lanes = reg + "." + mask;
+					string field = array ? name + "[0]" : name;
 					if (output)
 					{
 						string value = type == "float" ? lanes : "as" + type + "(" + lanes + ")";
-						mOutputAssignments += "  " + name + " = " + value + ";\n";
+						mOutputAssignments += "  " + field + " = " + value + ";\n";
 					}
 					else
 					{
-						string value = type == "float" ? name : face ? "asfloat(" + name + " ? ~0u : 0u)" : "asfloatbits(" + name + ")";
+						string value = type == "float" ? field : face ? "asfloat(" + field + " ? ~0u : 0u)" : "asfloatbits(" + field + ")";
 						locals += "  " + lanes + " = " + value + ";\n";
 					}
 				}
 				if (!output && !face && mRuntimeInput.empty() && param.ui32ReadWriteMask)
-					mRuntimeInput = "asuint(" + name + ".x)";
-				args += "  " + qualifier + type + width + " " + name + " : " + semantic + ",\n";
+					mRuntimeInput = "asuint(" + name + (array ? "[0].x)" : ".x)");
+				// FXC expects rasterizer-generated inputs after all interpolants, even when packed into an earlier slot.
+				bool generated = !output && shader->eShaderType == PIXEL_SHADER && (face || param.eSystemValueType == NAME_SAMPLE_INDEX ||
+					param.eSystemValueType == NAME_PRIMITIVE_ID || reg == "vCoverage");
+				string &parameters = generated ? generatedInputs : args;
+				parameters += "  " + qualifier + type + width + " " + name + (array ? "[1] : " : " : ") + semantic + ",\n";
 				if (output)
 				{
 					if (!_stricmp(param.SemanticName.c_str(), "SV_Position")) mSV_Position = reg;
@@ -634,6 +670,7 @@ public:
 			}
 		};
 		emit(info.psInputSignatures, info.ui32NumInputSignatures, false);
+		args += generatedInputs;
 		emit(info.psOutputSignatures, info.ui32NumOutputSignatures, true);
 		if (!args.empty()) args.resize(args.size() - 2);
 		string signature = "\n" + attributes + "void main(\n" + args + ")\n{\n" + locals;
@@ -1447,6 +1484,11 @@ public:
 			if (offset)
 				index = "(" + index + " + " + to_string(offset) + ")";
 
+			// Keep the offset signed until the base is added. Once inside the array,
+			// strides divide nonnegative indices, avoiding signed division emulation.
+			if (!e.strides.empty() && e.strides.front() > 1)
+				index = "uint(" + index + ")";
+
 			// Remove existing index.
 			// e.g. cb0[r21.y + 55] -> PointLight[r21.y]
 			// leave it named with register and bufOffset, e.g. cb0[r19.w + 63] -> Globals[r19.w+63]
@@ -1530,7 +1572,7 @@ public:
 				logDecompileError("Invalid constant buffer index: " + source);
 				return;
 			}
-			index = "asuint(" + string(regAndSwiz) + ")";
+			index = "asint(" + string(regAndSwiz) + ")";
 		}
 		if (offset < 0 || offset >= 4096)
 		{
@@ -2305,8 +2347,11 @@ public:
 		while (*strPos >= 'w' && *strPos <= 'z' && pos < 4)
 			idx[pos++] = map[*strPos++ - 'w'];
 
+		// Scalar system values have no source swizzle, even when the destination is .y or .zw.
+		if (!strcmp(right, "vPrim") || !strcmp(right, "vGSInstanceID") || !strcmp(right, "vCoverage") || !strcmp(right, "vThreadIDInGroupFlattened"))
+			strcpy_s(right2, right);
 		// literal?
-		if (right[0] == 'l')
+		else if (right[0] == 'l')
 			applySwizzleLiteral(right, right2, useInt, pos, idx);
 		else if (right[0] == 'c' && right[1] != 'b')
 		{
@@ -2458,8 +2503,10 @@ public:
 	char statement[opcodeSize],
 		op1[opcodeSize], op2[opcodeSize], op3[opcodeSize], op4[opcodeSize], op5[opcodeSize], op6[opcodeSize], op7[opcodeSize], op8[opcodeSize],
 		op9[opcodeSize], op10[opcodeSize], op11[opcodeSize], op12[opcodeSize], op13[opcodeSize], op14[opcodeSize], op15[opcodeSize];
+	bool preciseInstruction = false;
 	int ReadStatement(const char *pos)
 	{
+		preciseInstruction = false;
 		// Kill newline.
 		string line(pos, strcspn(pos, "\r\n"));
 		char *fields[] = { statement, op1, op2, op3, op4, op5, op6, op7, op8, op9, op10, op11, op12, op13, op14, op15 };
@@ -2479,6 +2526,7 @@ public:
 		{
 			if (line.compare(i, 8, "[precise") == 0)
 			{
+				preciseInstruction = true;
 				i = line.find(']', i);
 				if (i == string::npos) return 0;
 				++i;
@@ -2906,6 +2954,18 @@ public:
 		return value;
 	}
 
+	static bool hasSignMask(const Operand &operand)
+	{
+		if (operand.eType != OPERAND_TYPE_IMMEDIATE32) return false;
+		for (int i = 0; i < operand.iNumComponents && i < 4; ++i)
+		{
+			uint32_t bits;
+			memcpy(&bits, &operand.afImmediates[i], sizeof(bits));
+			if (bits == 0x80000000u) return true;
+		}
+		return false;
+	}
+
 	static bool hasSubnormalLiteral(const Operand &operand)
 	{
 		if (operand.eType != OPERAND_TYPE_IMMEDIATE32)
@@ -2914,7 +2974,7 @@ public:
 		{
 			uint32_t bits;
 			memcpy(&bits, &operand.afImmediates[i], sizeof(bits));
-			if (bits && !(bits & 0x7f800000))
+			if ((bits & 0x007fffff) && !(bits & 0x7f800000))
 				return true;
 		}
 		return false;
@@ -3579,20 +3639,120 @@ public:
 		mCodeStartPos += declaration.size();
 	}
 
+	// FXC can flush an integer payload held in a float temporary to zero when
+	// merging two branches. Keep these registers as raw words across the merge.
+	set<unsigned> wordTemps;
+
+	void FindWordTemps(const vector<Instruction> &code)
+	{
+		int depth = 0;
+		for (const auto &inst : code)
+		{
+			switch (inst.eOpcode)
+			{
+				case OPCODE_IF: case OPCODE_SWITCH: ++depth; break;
+				case OPCODE_ENDIF: case OPCODE_ENDSWITCH: --depth; break;
+				case OPCODE_IADD: case OPCODE_IMAD: case OPCODE_UMAD: case OPCODE_UMIN: case OPCODE_UMAX:
+				case OPCODE_AND: case OPCODE_OR: case OPCODE_XOR: case OPCODE_ISHL: case OPCODE_ISHR: case OPCODE_USHR:
+				case OPCODE_FTOI: case OPCODE_FTOU: case OPCODE_UBFE: case OPCODE_IBFE: case OPCODE_BFI:
+				case OPCODE_MOVC: case OPCODE_MOV:
+					// A sign mask is negative zero as a float. FXC can discard its use in a select,
+					// even when the selected value becomes a signed relative cbuffer offset.
+					if ((depth > 0 || (inst.eOpcode == OPCODE_AND && (hasSignMask(inst.asOperands[1]) || hasSignMask(inst.asOperands[2])))) &&
+						inst.asOperands[0].eType == OPERAND_TYPE_TEMP &&
+						(inst.eOpcode != OPCODE_MOV || hasSubnormalLiteral(inst.asOperands[1])))
+						wordTemps.insert(inst.asOperands[0].ui32RegisterNumber);
+					break;
+				default: break;
+			}
+		}
+	}
+
+	// The other emitters express register reads as floats by default. At a
+	// word-register boundary keep integer reads intact, and bitcast float reads.
+	string FormatWordTemps(string line) const
+	{
+		size_t first = line.find_first_not_of(" \t");
+		size_t assignment = string::npos;
+		size_t width = 0;
+		for (size_t i = 0; (i = line.find('r', i)) != string::npos; ++i)
+		{
+			if (i + 1 >= line.size() || !isdigit((unsigned char)line[i + 1])) continue;
+			if (i && (isalnum((unsigned char)line[i - 1]) || line[i - 1] == '_' || line[i - 1] == '.')) continue;
+			size_t dot = line.find_first_not_of("0123456789", i + 1);
+			if (dot == string::npos || line[dot] != '.' || !wordTemps.count(atoi(line.c_str() + i + 1))) continue;
+			size_t end = line.find_first_not_of("xyzw", dot + 1);
+			if (end == string::npos || end == dot + 1) continue;
+			if (i == first && line.compare(end, 3, " = ") == 0)
+			{
+				assignment = end + 3;
+				width = end - dot - 1;
+				continue;
+			}
+			if (line[end] == ')' && i >= 6 && line.compare(i - 6, 6, "asint(") == 0) continue;
+			if (line[end] == ')' && i >= 7 && line.compare(i - 7, 7, "asuint(") == 0)
+			{
+				line.erase(end, 1);
+				line.erase(i - 7, 7);
+				i = end - 8;
+				continue;
+			}
+			line.insert(end, ")");
+			line.insert(i, "asfloat(");
+			i = end + 8;
+		}
+		if (assignment != string::npos)
+		{
+			size_t end = line.rfind(';');
+			if (end == string::npos) throw runtime_error("Incomplete register assignment");
+			string value = line.substr(assignment, end - assignment);
+			string suffix = width == 1 ? "" : to_string(width);
+			if (value.compare(0, 12, "asfloatbits(") == 0 && value.back() == ')')
+				value = "(uint" + suffix + ")" + value.substr(11);
+			else if (value.compare(0, 12, "asfloat(cmp(") == 0 && value.back() == ')')
+				value = value.substr(8, value.size() - 9);
+			else
+				value = "asuint((float" + suffix + ")(" + value + "))";
+			line.replace(assignment, end - assignment, value);
+		}
+		return line;
+	}
+
 	// General output routine while decoding shader, to automatically apply indenting to HLSL code.
 	// When we see a '{' or '}' we'll increase or decrease the indent.
 	void appendOutput(const char* line)
 	{
+		string formatted;
+		if (!wordTemps.empty())
+		{
+			formatted = FormatWordTemps(line);
+			line = formatted.c_str();
+		}
+		if (preciseInstruction && strlen(line) > 2 && (line[2] == 'r' || line[2] == 'o' || line[2] == 'x'))
+		{
+			// Scope precise to the marked assignment, since the register is reused later.
+			string assignment = line;
+			size_t eq = assignment.find(" = ");
+			if (eq != string::npos)
+			{
+				string dst = assignment.substr(2, eq - 2);
+				bool word = dst[0] == 'r' && wordTemps.count(atoi(dst.c_str() + 1));
+				string type = (word ? "uint" : "float") + swizCount(dst.c_str());
+				formatted = "  { precise " + type + " _exact = " + assignment.substr(eq + 3, assignment.size() - eq - 4)
+					+ " " + dst + " = _exact; }\n";
+				line = formatted.c_str();
+			}
+		}
 		bool open = (strchr(line, '{') != NULL);
 		bool close = (strchr(line, '}') != NULL);
 
-		if (close)
+		if (close && (!open || strchr(line, '}') < strchr(line, '{')))
 			nestCount--;
 		for (int i = 0; i < nestCount; i++)
 		{
 			mOutput.insert(mOutput.end(), indent, indent + strlen(indent));
 		}
-		if (open)
+		if (open && (!close || strchr(line, '}') < strchr(line, '{')))
 			nestCount++;
 
 		mOutput.insert(mOutput.end(), line, line + strlen(line));
@@ -3851,7 +4011,14 @@ public:
 				string mask = string(".") + "xyzw"[component];
 				applySwizzle(mask.c_str(), fixImm(op5, src0, integer), integer);
 				if (integer) integerOperand(op5, types[component] == SVT_UINT);
-				appendOutput(("  " + translated[component] + " = " + op5 + ";\n").c_str());
+				// FXC rejects unconditional stores to a fixed UAV word from a whole group (X3694).
+				// An exchange preserves every thread's store without choosing a new winning lane.
+				if (multiThreadGroup && !nestCount && shader->ui32MajorVersion >= 5 && types[component] == SVT_UINT &&
+					dst0.eType == OPERAND_TYPE_UNORDERED_ACCESS_VIEW && instr->asOperands[1].eType == OPERAND_TYPE_IMMEDIATE32 &&
+					instr->asOperands[2].eType == OPERAND_TYPE_IMMEDIATE32)
+					appendOutput(("  { uint _old; InterlockedExchange(" + translated[component] + ", " + op5 + ", _old); }\n").c_str());
+				else
+					appendOutput(("  " + translated[component] + " = " + op5 + ";\n").c_str());
 			}
 		}
 	}
@@ -3965,6 +4132,36 @@ public:
 	}
 	//dx9
 
+	// Gradients inside a UAV-dependent branch require flattening, but FXC cannot
+	// flatten writes. Split a straight-line branch only when the stores come last.
+	static size_t GradientBranchSplit(const vector<Instruction> &code, size_t start)
+	{
+		bool gradients = false;
+		size_t split = 0;
+		for (size_t i = start + 1; i < code.size(); ++i)
+		{
+			switch (code[i].eOpcode)
+			{
+				case OPCODE_ENDIF: return gradients ? split : 0;
+				case OPCODE_STORE_UAV_TYPED: case OPCODE_STORE_RAW: case OPCODE_STORE_STRUCTURED:
+					if (!split) split = i;
+					break;
+				case OPCODE_SAMPLE: case OPCODE_SAMPLE_B: case OPCODE_SAMPLE_C:
+				case OPCODE_DERIV_RTX: case OPCODE_DERIV_RTY:
+					if (split) return 0;
+					gradients = true;
+					break;
+				case OPCODE_IF: case OPCODE_ELSE: case OPCODE_LOOP: case OPCODE_SWITCH:
+				case OPCODE_RET: case OPCODE_RETC: case OPCODE_DISCARD: case OPCODE_BREAK:
+				case OPCODE_BREAKC: case OPCODE_CONTINUE: case OPCODE_CONTINUEC:
+					return 0;
+				default:
+					if (code[i].eOpcode >= OPCODE_ATOMIC_AND && code[i].eOpcode <= OPCODE_SYNC) return 0;
+			}
+		}
+		return 0;
+	}
+
 	void ParseCode(Shader *shader, const char *c, size_t size)
 	{
 		mOutputRegisterValues.clear();
@@ -3979,6 +4176,9 @@ public:
 
 		vector<Instruction> *instructions = &shader->asPhase[MAIN_PHASE].ppsInst[0];
 		size_t inst_count = instructions->size();
+		if (!shader->dx9Shader) FindWordTemps(*instructions);
+		bool readUAV = false;
+		size_t splitStore = 0;
 
 		while (pos < size && iNr < inst_count)
 		{
@@ -4494,7 +4694,10 @@ public:
 				int numIndex = 0;
 				char varName[opcodeSize];
 				sscanf_s(op1, "%[^[][%d]", varName, opcodeSize, &numIndex);
-				sprintf(buffer, "  float4 %s[%d];\n", varName, numIndex);
+				if (shader->eShaderType == GEOMETRY_SHADER)
+					sprintf(buffer, "  float4 %s[%d] = (float4[%d])0;\n", varName, numIndex, numIndex);
+				else
+					sprintf(buffer, "  float4 %s[%d];\n", varName, numIndex);
 				mOutput.insert(mOutput.end(), buffer, buffer + strlen(buffer));
 			}
 			else if (!strcmp(statement, "dcl_input"))
@@ -4511,19 +4714,24 @@ public:
 			}
 			else if (!strcmp(statement, "dcl_temps"))
 			{
-				const char *varDecl = "  float4 ";
-				mOutput.insert(mOutput.end(), varDecl, varDecl + strlen(varDecl));
-				int numTemps;
+				int numTemps = 0;
 				sscanf_s(c + pos, "%s %d", statement, UCOUNTOF(statement), &numTemps);
+				// FXC can still validate the dead path past a constant discard with /Od.
+				bool initialize = shader->eShaderType == PIXEL_SHADER && any_of(instructions->begin(), instructions->end(),
+					[](const Instruction &i) { return i.eOpcode == OPCODE_DISCARD && i.asOperands[0].eType == OPERAND_TYPE_IMMEDIATE32; });
+				string floats, words;
 				for (int i = 0; i < numTemps; ++i)
 				{
-					sprintf(buffer, "r%d,", i);
-					mOutput.insert(mOutput.end(), buffer, buffer + strlen(buffer));
+					string &names = wordTemps.count(i) ? words : floats;
+					if (!names.empty()) names += ",";
+					names += "r" + to_string(i);
+					if (initialize) names += " = 0";
 				}
-				mOutput.pop_back();
-				mOutput.push_back(';');
-				mOutput.push_back('\n');
-				mOutput.push_back('\n');
+				string declarations;
+				if (!floats.empty()) declarations += "  float4 " + floats + ";\n";
+				if (!words.empty()) declarations += "  uint4 " + words + ";\n";
+				declarations += "\n";
+				mOutput.insert(mOutput.end(), declarations.begin(), declarations.end());
 			}
 			// For Geometry Shaders, e.g. dcl_stream m0  TODO: make it StreamN, add to varlist
 			// For Geometry Shaders, e.g. dcl_maxout n
@@ -4564,6 +4772,16 @@ public:
 			}//dx9
 			else
 			{
+				if (shader->eShaderType == PIXEL_SHADER && (instr->eOpcode == OPCODE_LD_UAV_TYPED ||
+					((instr->eOpcode == OPCODE_LD_RAW || instr->eOpcode == OPCODE_LD_STRUCTURED) &&
+					instr->asOperands[instr->ui32NumOperands - 1].eType == OPERAND_TYPE_UNORDERED_ACCESS_VIEW)))
+					readUAV = true;
+				if (splitStore && iNr == splitStore)
+				{
+					appendOutput("  }\n");
+					appendOutput(("  if (_write" + to_string(splitStore) + ") {\n").c_str());
+					splitStore = 0;
+				}
 				if (!mOutputAssignments.empty() && shader->eShaderType != GEOMETRY_SHADER && (instr->eOpcode == OPCODE_RET || instr->eOpcode == OPCODE_RETC))
 					appendOutput(mOutputAssignments.c_str());
 				// Only fold AND into a select while the preceding comparison still defines the mask.
@@ -4872,7 +5090,8 @@ public:
 						strcpy(op13, op3);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1], true), true);
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], true), true);
-						if ((isBoolean(op2) || isBoolean(op3)) && !hasSubnormalLiteral(instr->asOperands[1]) && !hasSubnormalLiteral(instr->asOperands[2]))
+						if ((isBoolean(op2) && instr->asOperands[2].eType == OPERAND_TYPE_IMMEDIATE32 && !hasSubnormalLiteral(instr->asOperands[2]) && !hasSignMask(instr->asOperands[2])) ||
+							(isBoolean(op3) && instr->asOperands[1].eType == OPERAND_TYPE_IMMEDIATE32 && !hasSubnormalLiteral(instr->asOperands[1]) && !hasSignMask(instr->asOperands[1])))
 						{
 							applySwizzle(op1, fixImm(op12, instr->asOperands[1]));
 							applySwizzle(op1, fixImm(op13, instr->asOperands[2]));
@@ -5654,7 +5873,7 @@ public:
 							strcpy_s(op13, op3);
 							applySwizzle(op1, fixImm(op3, instr->asOperands[2]));
 							applySwizzle(op2, fixImm(op13, instr->asOperands[2]));
-							if (!strcmp(op3, op13) && swizCount(op1) == swizCount(op2))
+							if (wordTemps.empty() && !strcmp(op3, op13) && swizCount(op1) == swizCount(op2))
 							{
 								sprintf(buffer, "  sincos(%s, %s, %s);\n", ci(op3).c_str(), writeTarget(op1), writeTarget(op2));
 								appendOutput(buffer);
@@ -5689,13 +5908,19 @@ public:
 						remapTarget(op1);
 						applySwizzle(op1, fixImm(op2, instr->asOperands[1], true), true);
 						convertToUInt(op2);
-						const bool integer = !instr->bSaturate && (hasSubnormalLiteral(instr->asOperands[2]) || hasSubnormalLiteral(instr->asOperands[3]));
+						// A register can contain a small integer even when both literals look like floats.
+						const bool integer = !instr->bSaturate;
 						applySwizzle(op1, fixImm(op3, instr->asOperands[2], integer), integer);
 						applySwizzle(op1, fixImm(op4, instr->asOperands[3], integer), integer);
 						if (integer)
-							sprintf(buffer, "  %s = asfloatbits(%s ? %s : %s);\n", writeTarget(op1), ci(op2).c_str(), ci(convertToUInt(op3)).c_str(), ci(convertToUInt(op4)).c_str());
-						else if (!instr->bSaturate)
-							sprintf(buffer, "  %s = %s ? %s : %s;\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str(), ci(op4).c_str());
+						{
+							auto bits = [&](char *value, const Operand &operand) {
+								// movc source modifiers operate on the float before the bitcast.
+								return operand.eType == OPERAND_TYPE_IMMEDIATE32 ? ci(convertToUInt(value)) : "asuint(" + ci(value) + ")";
+							};
+							sprintf(buffer, "  %s = asfloatbits(%s ? %s : %s);\n", writeTarget(op1), ci(op2).c_str(),
+								bits(op3, instr->asOperands[2]).c_str(), bits(op4, instr->asOperands[3]).c_str());
+						}
 						else
 							sprintf(buffer, "  %s = saturate(%s ? %s : %s);\n", writeTarget(op1), ci(op2).c_str(), ci(op3).c_str(), ci(op4).c_str());
 						appendOutput(buffer);
@@ -5843,13 +6068,20 @@ public:
 						break;
 
 					case OPCODE_IF:
+					{
 						applySwizzle(".x", op1);
-						if (instr->eBooleanTestType == INSTRUCTION_TEST_ZERO)
-							sprintf(buffer, "  if (asuint(%s) == 0) {\n", ci(op1).c_str());
+						string test = "asuint(" + ci(op1) + (instr->eBooleanTestType == INSTRUCTION_TEST_ZERO ? ") == 0" : ") != 0");
+						if (readUAV) splitStore = GradientBranchSplit(*instructions, iNr);
+						if (splitStore)
+						{
+							string name = "_write" + to_string(splitStore);
+							appendOutput(("  bool " + name + " = " + test + ";\n").c_str());
+							appendOutput(("  [flatten] if (" + name + ") {\n").c_str());
+						}
 						else
-							sprintf(buffer, "  if (asuint(%s) != 0) {\n", ci(op1).c_str());
-						appendOutput(buffer);
+							appendOutput(("  if (" + test + ") {\n").c_str());
 						break;
+					}
 					case OPCODE_ELSE:
 						sprintf(buffer, "  } else {\n");
 						appendOutput(buffer);
@@ -6468,12 +6700,7 @@ public:
 		// This allows us to avoid having helper routines, and needing different
 		// variants for different swizzle sizes, like .xy or .xyz.
 
-		declaration +=
-			"#define cmp\n";
-		// FXC can flush asfloat(smallInteger) to zero, even if the next operation is asuint.
-		// These factors multiply to 1 modulo 2^32. FXC folds them away after range analysis.
-		declaration += "#define asfloatbits(value) asfloat((asuint(value) * 3u) * 0xaaaaaaabu)\n";
-
+		// The definitions are added after emitting the body, only if the shader uses them.
 		if (G->IniParamsReg >= 0) {
 			declaration +=
 				"Texture1D<float4> IniParams : register(t" + std::to_string(G->IniParamsReg) + ");\n";
@@ -6565,6 +6792,13 @@ const string DecompileBinaryHLSL(ParseParameters &params, bool &patched, std::st
 		patched = d.mPatched;
 		string output(d.mOutput.begin(), d.mOutput.end());
 		output.erase(0, output.find_first_not_of("\r\n"));
+		string helpers;
+		if (output.find("cmp(") != string::npos) helpers += "#define cmp\n";
+		// FXC can flush asfloat(smallInteger) to zero, even if the next operation is asuint.
+		// These factors multiply to 1 modulo 2^32. FXC folds them away after range analysis.
+		if (output.find("asfloatbits(") != string::npos)
+			helpers += "#define asfloatbits(value) asfloat((asuint(value) * 3u) * 0xaaaaaaabu)\n";
+		if (!helpers.empty()) output.insert(0, helpers + "\n");
 		return output;
 	}
 	catch (const std::exception &e)
