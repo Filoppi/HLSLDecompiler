@@ -28,7 +28,8 @@ $cases = @(
     @("ps_5_0", "colorScalePS"),
     @("ps_5_0", "bits"),
     @("ps_5_0", "packedPS"),
-    @("ps_5_1", "table")
+    @("ps_5_1", "table"),
+    @("cs_5_0", "wordcopy")
 )
 foreach ($case in $cases) {
     $profile, $entry = $case
@@ -48,7 +49,7 @@ foreach ($case in $cases) {
         & $Fxc /nologo /T $profile /O3 /Fc "$file.new.asm" /Fo "$file.new.cso" $path
         if ($LASTEXITCODE -ne 0) { throw "Failed to optimize $path" }
         $signature = Get-ShaderSignature "$file.asm"
-        if (!$signature -and $entry -ne "cs") { throw "No signature in $file.asm" }
+        if (!$signature -and !$profile.StartsWith("cs_")) { throw "No signature in $file.asm" }
         if ($signature -ne (Get-ShaderSignature "$file.new.asm")) {
             throw "Changed input or output registers in $file"
         }
@@ -64,6 +65,9 @@ foreach ($case in $cases) {
         }
         if ($entry -eq "mask" -and ($hlsl -match 'int2\(0\.5' -or $hlsl -notmatch '0\.5,\s*0\.25')) {
             throw "Truncated a float select in $file"
+        }
+        if ($entry -eq "wordcopy" -and (Get-Content -LiteralPath "$file.new.asm" -Raw) -notmatch "movc r\d\.\w, r\d\.\w, l\(1\), l\(0\)") {
+            throw "Flushed a small integer copied between word registers in $file"
         }
         if ($entry -eq "table" -and ($hlsl -notmatch 'NonUniformResourceIndex' -or $hlsl -notmatch '\[3\] : register\(b2, space1\)')) {
             throw "Lost a descriptor index or binding in $file"

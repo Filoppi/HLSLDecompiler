@@ -3837,6 +3837,17 @@ public:
 
 	// The other emitters express register reads as floats by default. At a
 	// word-register boundary keep integer reads intact, and bitcast float reads.
+	static size_t ClosingParen(const string &text, size_t open)
+	{
+		int depth = 0;
+		for (size_t i = open; i < text.size(); ++i)
+		{
+			if (text[i] == '(') ++depth;
+			else if (text[i] == ')' && --depth == 0) return i;
+		}
+		return string::npos;
+	}
+
 	string FormatWordTemps(string line) const
 	{
 		size_t first = line.find_first_not_of(" \t");
@@ -3878,6 +3889,9 @@ public:
 				value = "(uint" + suffix + ")" + value.substr(11);
 			else if (value.compare(0, 12, "asfloat(cmp(") == 0 && value.back() == ')')
 				value = value.substr(8, value.size() - 9);
+			else if (value.compare(0, 8, "asfloat(") == 0 && ClosingParen(value, 7) == value.size() - 1)
+				// A plain copy must not pass through a float, or FXC flushes small integers.
+				value = "asuint(" + value.substr(8);
 			else
 				value = "asuint((float" + suffix + ")(" + value + "))";
 			line.replace(assignment, end - assignment, value);

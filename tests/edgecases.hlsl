@@ -83,4 +83,25 @@ uint4 bits(nointerpolation int4 v : TEXCOORD0, float2 uv : TEXCOORD1) : SV_Targe
     uint4 low = (asuint(v) & 31u) | (asuint(v.wzyx) << 5);
     return uv.x < uv.y ? 0u : low ^ asuint(high);
 }
+
+RWByteAddressBuffer flags : register(u0);
+cbuffer Counts : register(b1)
+{
+    uint count;
+};
+groupshared uint words[64];
+
+[numthreads(64, 1, 1)]
+void wordcopy(uint index : SV_GroupIndex)
+{
+    uint word = 0;
+    [branch] if (index < count)
+        word = flags.Load(index * 4) ^ 3;
+    words[index] = word;
+    GroupMemoryBarrierWithGroupSync();
+    uint sum = (words[0] & 4) ? 1 : 0;
+    [loop] for (uint i = 1; i < count; ++i)
+        sum += countbits(words[i]);
+    flags.Store(256 + index * 4, sum);
+}
 #endif
