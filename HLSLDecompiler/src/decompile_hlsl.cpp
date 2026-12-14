@@ -4387,6 +4387,27 @@ public:
 		return 0;
 	}
 
+	// Optimized FXC can treat fixed elements as uninitialized after a loop fills
+	// the array through a register index. Avoid clearing unrelated arrays.
+	static bool NeedsArrayInitializer(const vector<Instruction> &code, uint32_t slot)
+	{
+		bool indexedWrite = false;
+		for (const auto &inst : code)
+		{
+			for (uint32_t i = 0; i < inst.ui32NumOperands; ++i)
+			{
+				const Operand &op = inst.asOperands[i];
+				if (op.eType != OPERAND_TYPE_INDEXABLE_TEMP || op.iIndexDims != 2 || op.aui32ArraySizes[0] != slot)
+					continue;
+				if (i == 0 && op.eIndexRep[1] != OPERAND_INDEX_IMMEDIATE32)
+					indexedWrite = true;
+				else if (indexedWrite && i != 0 && op.eIndexRep[1] == OPERAND_INDEX_IMMEDIATE32)
+					return true;
+			}
+		}
+		return false;
+	}
+
 	void ParseCode(Shader *shader, const char *c, size_t size)
 	{
 		mOutputRegisterValues.clear();
@@ -4926,7 +4947,7 @@ public:
 				int numIndex = 0;
 				char varName[opcodeSize];
 				sscanf_s(op1, "%[^[][%d]", varName, opcodeSize, &numIndex);
-				if (shader->eShaderType == GEOMETRY_SHADER)
+				if (shader->eShaderType == GEOMETRY_SHADER || NeedsArrayInitializer(*instructions, atoi(varName + 1)))
 					sprintf(buffer, "  float4 %s[%d] = (float4[%d])0;\n", varName, numIndex, numIndex);
 				else
 					sprintf(buffer, "  float4 %s[%d];\n", varName, numIndex);

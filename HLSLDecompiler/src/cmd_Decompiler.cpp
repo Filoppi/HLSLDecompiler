@@ -435,14 +435,13 @@ static HRESULT Decompile(const void *pShaderBytecode, size_t BytecodeLength, std
 	return S_OK;
 }
 
-static int validate_hlsl(std::string *hlsl, std::string *shaderModel)
+static int validate_hlsl(std::string *hlsl, std::string *shaderModel, UINT flags)
 {
 	MSComPtr<ID3DBlob> ppBytecode = nullptr;
 	MSComPtr<ID3DBlob> pErrorMsgs = nullptr;
 
-	// Using optimisation level 0 for faster verification:
 	HRESULT hr = D3DCompile(hlsl->c_str(), hlsl->size(), "wrapper1349", 0, D3D_COMPILE_STANDARD_FILE_INCLUDE,
-		"main", shaderModel->c_str(), D3DCOMPILE_OPTIMIZATION_LEVEL0, 0, ppBytecode.GetAddressOf(), pErrorMsgs.GetAddressOf());
+		"main", shaderModel->c_str(), flags, 0, ppBytecode.GetAddressOf(), pErrorMsgs.GetAddressOf());
 
 	if (pErrorMsgs && LogFile) { // Check LogFile so the fwrite doesn't crash
 		LPVOID errMsg = pErrorMsgs->GetBufferPointer();
@@ -459,6 +458,17 @@ static int validate_hlsl(std::string *hlsl, std::string *shaderModel)
 
 	// Not a guarantee that the decompilation result is correct, but at
 	// least it compiled...
+
+	return EXIT_SUCCESS;
+}
+
+static int validate_hlsl(std::string *hlsl, std::string *shaderModel)
+{
+	// Using optimisation level 0 for faster verification:
+	// Fail early on syntax errors, then check for errors specific to optimized FXC.
+	if (validate_hlsl(hlsl, shaderModel, D3DCOMPILE_OPTIMIZATION_LEVEL0) ||
+		validate_hlsl(hlsl, shaderModel, D3DCOMPILE_OPTIMIZATION_LEVEL3))
+		return EXIT_FAILURE;
 
 	LogInfo("    Decompiler validation pass succeeded\n");
 	return EXIT_SUCCESS;

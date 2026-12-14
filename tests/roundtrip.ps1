@@ -27,6 +27,7 @@ $cases = @(
     @("vs_5_0", "split"),
     @("ps_5_0", "colorScalePS"),
     @("ps_5_0", "bits"),
+    @("ps_5_0", "indexedMin"),
     @("ps_5_0", "packedPS"),
     @("ps_5_1", "table"),
     @("cs_5_1", "minPrecisionAbs"),
@@ -63,6 +64,9 @@ foreach ($case in $cases) {
         }
         if ($entry -eq "outline" -and $mode -eq "full" -and $hlsl -notmatch '-float2\(outlineThinFade\.x, outlineThinMax\)') {
             throw "Lost a lane in the packed constant buffer swizzle in $file"
+        }
+        if ($entry -eq "indexedMin" -and $hlsl -notmatch 'float4 x\d+\[4\] = \(float4\[4\]\)0;') {
+            throw "Missing initializer for array filled by a loop in $file"
         }
         if ($entry -eq "mask" -and ($hlsl -match 'int2\(0\.5' -or $hlsl -notmatch '0\.5,\s*0\.25')) {
             throw "Truncated a float select in $file"

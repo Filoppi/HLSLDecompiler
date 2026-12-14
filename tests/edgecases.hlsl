@@ -90,6 +90,14 @@ float4 packedPS(float2 a : TEXCOORD0, float2 b : TEXCOORD1, float scale : TEXCOO
     return float4(a.yx, b.xy) * float4(rgb, scale);
 }
 
+float indexedMin(float4 value : TEXCOORD0) : SV_Target
+{
+    float distances[4];
+    [loop] for (int i = 0; i < 4; ++i)
+        distances[i] = abs(value[i] - value.w);
+    return min(min(distances[0], distances[1]), min(distances[2], distances[3]));
+}
+
 uint4 bits(nointerpolation int4 v : TEXCOORD0, float2 uv : TEXCOORD1) : SV_Target
 {
     int4 high = v >> 3;

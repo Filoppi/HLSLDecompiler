@@ -19,7 +19,7 @@ cd bin/Release
 ./CMD_Decompiler.exe -D -V path/to/shader.cso
 ```
 
-`-D` writes an `.hlsl` file alongside each input. Add `-V` to recompile the generated code before writing it. A successful compile does not guarantee identical rendering. `--wait-for-debugger` pauses for Enter before and after processing.
+`-D` writes an `.hlsl` file alongside each input. Add `-V` to recompile the generated code with FXC at both optimization levels 0 and 3 before writing it. A successful compile does not guarantee identical rendering. `--wait-for-debugger` pauses for Enter before and after processing.
 
 # Regression tests
 Run `.\tests\roundtrip.ps1` in a Visual Studio Developer PowerShell with the Windows SDK installed. For a Ninja build, pass `-Decompiler .\bin\CMD_Decompiler.exe`. The tests compile vertex, pixel and compute shaders with and without reflection, then decompile and recompile each one in `build\roundtrip`. They compare register assignments after optimization and check packed constants, swizzles, masks and SM 5.1 resource arrays. Use a Windows SDK version of FXC with SM 5.1 support.
