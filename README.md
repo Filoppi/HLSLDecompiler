@@ -22,7 +22,12 @@ cd bin/Release
 `-D` writes an `.hlsl` file alongside each input. Add `-V` to recompile the generated code before writing it. A successful compile does not guarantee identical rendering. `--wait-for-debugger` pauses for Enter before and after processing.
 
 # Regression tests
-Run `.\tests\roundtrip.ps1` in a Visual Studio Developer PowerShell with the Windows SDK installed. For a Ninja build, pass `-Decompiler .\bin\CMD_Decompiler.exe`. The tests compile vertex, pixel and compute shaders with and without reflection, then decompile and recompile each one in `build\roundtrip`.
+Run `.\tests\roundtrip.ps1` in a Visual Studio Developer PowerShell with the Windows SDK installed. For a Ninja build, pass `-Decompiler .\bin\CMD_Decompiler.exe`. The tests compile vertex, pixel and compute shaders with and without reflection, then decompile and recompile each one in `build\roundtrip`. They compare register assignments after optimization and check packed constants, swizzles, masks and SM 5.1 resource arrays. Use a Windows SDK version of FXC with SM 5.1 support.
+
+# DXBC coverage
+The HLSL path handles SM 4 and 5 vertex, pixel and compute shaders and single-stream geometry shaders. SM 5.1 support includes register spaces, bounded descriptor arrays and non-uniform indexing. A stripped shader can lose field names and types, so some accesses use raw constant buffer vectors.
+
+Check generated signatures before replacing one stage of a pipeline. FXC can compact gaps in vertex inputs or move rasterizer-generated inputs such as `SV_IsFrontFace`. Hull and domain shaders, multiple geometry streams, double-precision instructions, `msad` and subroutine calls remain outside the tested coverage.
 
 # Integrate into RenderDoc
 1. Put `HLSLDecompilerWrapper.bat` and `CMD_Decompiler.exe` in the same directory

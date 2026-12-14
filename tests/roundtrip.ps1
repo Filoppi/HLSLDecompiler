@@ -6,16 +6,67 @@ param(
 $ErrorActionPreference = "Stop"
 $dir = "$PSScriptRoot\..\build\roundtrip"
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
-foreach ($profile in "vs_4_0", "ps_5_0", "cs_5_0") {
-    $entry = $profile.Substring(0, 2)
+
+function Get-ShaderSignature([string]$Listing) {
+    $rows = foreach ($line in Get-Content -LiteralPath $Listing) {
+        if ($line -match '^// (Input|Output) signature:') { $stage = $Matches[1] }
+        if ($stage -and $line -match '^// \w+\s+\d+\s+[xyzw]+\s+\d+\s+\w+\s+\w+') {
+            "$stage " + (($line -split '\s+')[1..6] -join ' ')
+        }
+    }
+    ($rows | Sort-Object) -join "|"
+}
+
+$cases = @(
+    @("vs_4_0", "vs"),
+    @("ps_5_0", "ps"),
+    @("cs_5_0", "cs"),
+    @("ps_4_1", "outline"),
+    @("ps_5_0", "mask"),
+    @("vs_5_0", "packed"),
+    @("vs_5_0", "split"),
+    @("ps_5_0", "colorScalePS"),
+    @("ps_5_0", "bits"),
+    @("ps_5_0", "packedPS"),
+    @("ps_5_1", "table")
+)
+foreach ($case in $cases) {
+    $profile, $entry = $case
+    $source = if ($entry.Length -eq 2) { "roundtrip.hlsl" } else { "edgecases.hlsl" }
     foreach ($mode in "full", "stripped") {
-        $file = "$dir\$profile-$mode.cso"
+        $file = "$dir\$entry-$profile-$mode.cso"
         $flags = @()
         if ($mode -eq "stripped") { $flags += "/Qstrip_reflect" }
         if ($entry -eq "cs") { $flags += "/DCOMPUTE=1" }
-        & $Fxc /nologo /T $profile /E $entry @flags /Fo $file "$PSScriptRoot\roundtrip.hlsl"
+        if ($entry -eq "table") { $flags += "/DMODEL51=1" }
+        & $Fxc /nologo /T $profile /E $entry @flags /Fc "$file.asm" /Fo $file "$PSScriptRoot\$source"
         if ($LASTEXITCODE -ne 0) { throw "Failed to compile $file" }
         & $Decompiler -D -V $file
         if ($LASTEXITCODE -ne 0) { throw "Failed to round-trip $file" }
+
+        $path = [IO.Path]::ChangeExtension($file, "hlsl")
+        & $Fxc /nologo /T $profile /O3 /Fc "$file.new.asm" /Fo "$file.new.cso" $path
+        if ($LASTEXITCODE -ne 0) { throw "Failed to optimize $path" }
+        $signature = Get-ShaderSignature "$file.asm"
+        if (!$signature -and $entry -ne "cs") { throw "No signature in $file.asm" }
+        if ($signature -ne (Get-ShaderSignature "$file.new.asm")) {
+            throw "Changed input or output registers in $file"
+        }
+        $hlsl = Get-Content -LiteralPath $path -Raw
+        if ($entry -eq "colorScalePS" -and $mode -eq "full" -and $hlsl -notmatch 'float3 ColorScale : packoffset\(c4\.y\)') {
+            throw "Lost the float3 after a packed bool in $file"
+        }
+        if ($hlsl -match "Created with 3Dmigoto|#define cmp\s+-|\n  return;\s*}\s*$") {
+            throw "Unexpected header, comparison macro or trailing return in $file"
+        }
+        if ($entry -eq "outline" -and $mode -eq "full" -and $hlsl -notmatch '-float2\(outlineThinFade\.x, outlineThinMax\)') {
+            throw "Lost a lane in the packed constant buffer swizzle in $file"
+        }
+        if ($entry -eq "mask" -and ($hlsl -match 'int2\(0\.5' -or $hlsl -notmatch '0\.5,\s*0\.25')) {
+            throw "Truncated a float select in $file"
+        }
+        if ($entry -eq "table" -and ($hlsl -notmatch 'NonUniformResourceIndex' -or $hlsl -notmatch '\[3\] : register\(b2, space1\)')) {
+            throw "Lost a descriptor index or binding in $file"
+        }
     }
 }
